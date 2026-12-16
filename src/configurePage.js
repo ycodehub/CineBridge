@@ -733,8 +733,16 @@ export function renderConfigurePage({
           <span data-i18n="catalogModeLbl"></span>
           <select id="catalogMode">
             <option value="cinemeta" data-i18n="catalogCinemeta"></option>
-            <option value="kitsu" data-i18n="catalogKitsu"></option>
             <option value="custom" data-i18n="catalogCustom"></option>
+          </select>
+        </label>
+        <label class="field">
+          <span data-i18n="maxViewsLbl"></span>
+          <select id="jellyfinMaxViews">
+            <option value="10">10</option>
+            <option value="15">15 (Default)</option>
+            <option value="20">20</option>
+            <option value="25">25</option>
           </select>
         </label>
         <label class="field">
@@ -749,13 +757,15 @@ export function renderConfigurePage({
       </div>
 
       <div id="customCatalogWrap" style="margin-top: 12px; display:none;">
-        <label class="field full">
-          <span data-i18n="catalogUrlLbl"></span>
-          <div class="inline-input-row">
-            <input type="text" id="jellyfinCatalogUrl" placeholder="https://tmdb-discover-plus.elfhosted.com/.../manifest.json" />
-            <button type="button" class="btn-secondary btn-sm" id="testCatalogBtn" data-i18n="testCatalogBtn"></button>
-          </div>
-        </label>
+        <div class="field-head">
+          <span style="font-size: 0.85rem; font-weight: 600; color: var(--text);" data-i18n="catalogUrlLbl"></span>
+          <span class="tag-pill tag-rec" data-i18n="tagMultiCatalog"></span>
+        </div>
+        <textarea id="jellyfinCatalogUrls" placeholder="https://tmdb-discover-plus.elfhosted.com/.../manifest.json&#10;https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/.../manifest.json"></textarea>
+        <div class="actions" style="margin-top: 8px;">
+          <button type="button" class="btn-secondary btn-sm" id="testCatalogBtn" data-i18n="testCatalogBtn"></button>
+          <button type="button" class="btn-ghost btn-sm" id="addCinemetaBtn" data-i18n="addCinemetaBtn"></button>
+        </div>
         <p class="hint" data-i18n="catalogCustomHint"></p>
 
         <div class="catalog-dir">
@@ -1011,16 +1021,18 @@ export function renderConfigurePage({
         testBackendBtn: "🔌 Test Backend Connection",
         secCatalog: "🎬 2. Catalog, Metadata & App Experience (No Restart)",
         catalogModeLbl: "Movie & Series Catalog Source (Posters, Titles, Descriptions)",
-        catalogCinemeta: "Cinemeta (Built-in Default — English)",
-        catalogKitsu: "Anime Kitsu (Built-in 1-Click — Anime Catalog)",
-        catalogCustom: "Custom Stremio Catalog Addon (Vietnamese / Localized / TMDB / Netflix / Trakt...)",
-        catalogPromoText: "Want Vietnamese / localized titles & descriptions or Netflix/Disney+/Trakt shelves?",
-        catalogPromoBtn: "Browse Free Catalog Builders →",
-        catalogUrlLbl: "Catalog Addon Manifest URL (https://.../manifest.json or stremio://...)",
-        testCatalogBtn: "🧪 Test Catalog",
-        catalogCustomHint: "This box is for movie/series Catalog & Metadata addons (posters, localized titles, shelves) — NOT video stream scrapers.",
-        catDirTitle: "✨ Don't have a Catalog Addon yet? Create one free in 30 seconds:",
-        catDirSteps: "1. Open any builder below and choose your language / shelves  →  2. Copy its Manifest URL (right-click Install → Copy Link)  →  3. Paste above, click Test Catalog, then Save!",
+        maxViewsLbl: "Max Home Shelves (Swiftfin)",
+        catalogCinemeta: "Cinemeta Only (Built-in Default — English)",
+        catalogCustom: "Multi / Custom Catalog Addons (1 or multiple URLs — TMDB + Netflix + Trakt...)",
+        catalogPromoText: "Want Vietnamese / localized titles & descriptions or combine Netflix/Disney+/Trakt shelves?",
+        catalogPromoBtn: "Add Multiple / Custom Catalogs →",
+        catalogUrlLbl: "Catalog Addon Manifest URLs (1 per line, up to 6)",
+        tagMultiCatalog: "Supports multiple addons simultaneously",
+        testCatalogBtn: "🧪 Test All Catalogs",
+        addCinemetaBtn: "+ Add Cinemeta (EN)",
+        catalogCustomHint: "Paste 1 or multiple Catalog Addon URLs (1 per line). Line 1 gets highest priority for titles & descriptions (e.g. put localized TMDB on Line 1, then Streaming Catalogs or Trakt on Line 2). Shelves are merged fairly onto Swiftfin Home!",
+        catDirTitle: "✨ Don't have a Catalog Addon yet? Create 1 or more free in 30 seconds:",
+        catDirSteps: "1. Open any builder below and choose your language / shelves  →  2. Copy its Manifest URL (right-click Install → Copy Link)  →  3. Paste 1 per line above, click Test All Catalogs, then Save!",
         jfServerNameLbl: "Jellyfin Display Name (Swiftfin / Infuse)",
         skipIntroLbl: "Enable native Skip Intro & Credits (TheIntroDB v2)",
         catalogProxyLbl: "Also proxy this Catalog in Stremio Addon (1-URL all-in-one for Reelo/Vidi)",
@@ -1132,16 +1144,18 @@ export function renderConfigurePage({
         testBackendBtn: "🔌 Kiểm tra kết nối Backend",
         secCatalog: "🎬 2. Kho phim (Catalog), Metadata & Trải nghiệm App (Không cần restart)",
         catalogModeLbl: "Nguồn kho phim & thông tin phim (Poster, Tên phim, Mô tả)",
-        catalogCinemeta: "Cinemeta (Mặc định có sẵn — Tiếng Anh)",
-        catalogKitsu: "Anime Kitsu (Có sẵn 1 chạm — Chuyên Anime)",
-        catalogCustom: "Addon Kho phim tùy chỉnh (Tiếng Việt TMDB / Netflix / Trakt / AIOLists...)",
-        catalogPromoText: "Muốn tên phim, mô tả Tiếng Việt hoặc kệ Netflix / Disney+ / Apple TV+?",
-        catalogPromoBtn: "Mở danh sách tạo Kho phim miễn phí →",
-        catalogUrlLbl: "Link manifest.json của Addon Kho phim (https://.../manifest.json hoặc stremio://...)",
-        testCatalogBtn: "🧪 Test kho phim",
-        catalogCustomHint: "Ô này dùng để dán Addon KHO PHIM & THÔNG TIN PHIM (tên phim, poster, mô tả tiếng Việt, danh sách kệ phim) — khác với addon tìm link phát phim ở Mục 1.",
+        maxViewsLbl: "Số kệ tối đa trên Trang chủ",
+        catalogCinemeta: "Chỉ dùng Cinemeta (Mặc định có sẵn — Tiếng Anh)",
+        catalogCustom: "Gộp 1 hoặc nhiều Kho phim tùy chỉnh (TMDB Tiếng Việt + Netflix + Trakt...)",
+        catalogPromoText: "Muốn tên phim Tiếng Việt hoặc gộp nhiều kho (TMDB + Netflix/Disney+ + Trakt) lên cùng trang chủ?",
+        catalogPromoBtn: "Thêm nhiều Kho phim / Tiếng Việt →",
+        catalogUrlLbl: "Danh sách link Catalog Addon (mỗi dòng 1 link, tối đa 6 kho)",
+        tagMultiCatalog: "Hỗ trợ gộp nhiều kho cùng lúc",
+        testCatalogBtn: "🧪 Test tất cả kho phim",
+        addCinemetaBtn: "+ Thêm Cinemeta (EN)",
+        catalogCustomHint: "Dán 1 hoặc nhiều link Catalog Addon (mỗi dòng 1 link). Dòng đầu tiên được ưu tiên lấy tên & mô tả phim (vd đặt TMDB Discover+ Tiếng Việt ở dòng 1, dán thêm Streaming Catalogs / Trakt ở dòng 2 — các kệ sẽ tự gộp công bằng lên Swiftfin!).",
         catDirTitle: "✨ Chưa có sẵn Addon Kho phim? Tạo miễn phí trong 30 giây tại các nguồn uy tín:",
-        catDirSteps: "1. Bấm mở 1 trang bên dưới, chọn ngôn ngữ (vd Vietnamese) & các kệ phim muốn hiện  →  2. Copy link Manifest (chuột phải nút Install → Copy Link)  →  3. Dán vào ô trên, bấm Test kho phim rồi Lưu!",
+        catDirSteps: "1. Bấm mở 1 hoặc nhiều trang dưới để chọn ngôn ngữ (vd Vietnamese) & kệ phim  →  2. Copy link Manifest (chuột phải Install → Copy Link)  →  3. Dán mỗi dòng 1 link vào ô trên, bấm Test rồi Lưu!",
         jfServerNameLbl: "Tên hiển thị máy chủ Jellyfin (trên Swiftfin / Infuse)",
         skipIntroLbl: "Bật nút Bỏ qua Intro / Credits tự động (TheIntroDB v2)",
         catalogProxyLbl: "Bật Catalog Proxy cho Stremio Addon (1 link duy nhất cho Reelo/Vidi)",
@@ -1369,8 +1383,6 @@ export function renderConfigurePage({
         : t("secSourcesHint");
     }
 
-    const KITSU_CATALOG_URL = "https://anime-kitsu.strem.fun";
-
     const CATALOG_BUILDERS = [
       {
         name: "TMDB Discover+",
@@ -1445,16 +1457,23 @@ export function renderConfigurePage({
         .filter(Boolean);
     }
 
+    function parseCatalogLines() {
+      return document
+        .getElementById("jellyfinCatalogUrls")
+        .value.split(/[\\r\\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 6);
+    }
+
     function collectServerSettings() {
       const backend = getSelectedBackend();
       const catalogMode = document.getElementById("catalogMode").value;
-      const customCatUrl = document.getElementById("jellyfinCatalogUrl").value.trim();
-      const resolvedCatalogUrl =
-        catalogMode === "kitsu"
-          ? KITSU_CATALOG_URL
-          : catalogMode === "custom" && customCatUrl
-            ? customCatUrl
-            : STATE.defaultCinemetaUrl;
+      const customCatUrls = parseCatalogLines();
+      const resolvedCatalogUrls =
+        catalogMode === "custom" && customCatUrls.length > 0
+          ? customCatUrls
+          : [STATE.defaultCinemetaUrl];
       const payload = {
         streamBackend: backend,
         streamMode: document.getElementById("streamMode").value,
@@ -1464,7 +1483,9 @@ export function renderConfigurePage({
         torrserverPublicUrl: document.getElementById("torrserverPublicUrl").value.trim(),
         torrserverUsername: document.getElementById("torrserverUsername").value.trim(),
         torrentAddons: parseAddonLines(),
-        jellyfinCatalogUrl: resolvedCatalogUrl,
+        jellyfinCatalogUrls: resolvedCatalogUrls,
+        jellyfinCatalogUrl: resolvedCatalogUrls[0],
+        jellyfinMaxViews: Number.parseInt(document.getElementById("jellyfinMaxViews").value, 10) || 15,
         enableCatalogProxy: document.getElementById("enableCatalogProxy").checked,
         enableSkipIntro: document.getElementById("enableSkipIntro").checked,
         jellyfinServerName: document.getElementById("jellyfinServerName").value.trim(),
@@ -1553,13 +1574,13 @@ export function renderConfigurePage({
           vi: "Chế độ phát Direct với TorrServer bắt buộc có URL HTTPS công khai (hoặc đổi lại chế độ Proxy).",
         });
       }
-      if (document.getElementById("catalogMode").value === "custom" && !document.getElementById("jellyfinCatalogUrl").value.trim()) {
+      if (document.getElementById("catalogMode").value === "custom" && parseCatalogLines().length === 0) {
         issues.push({
           id: "catalog_custom_empty",
           level: "warn",
           target: "card-catalog",
-          en: "Custom Catalog mode is selected, but the Catalog Addon URL is empty — CineBridge will fall back to Cinemeta (English).",
-          vi: "Bạn đang chọn Kho phim tùy chỉnh nhưng chưa dán link manifest.json — CineBridge sẽ tạm dùng Cinemeta (tiếng Anh).",
+          en: "Multi/Custom Catalog mode is selected, but no Catalog Addon URL is pasted — CineBridge will fall back to Cinemeta (English).",
+          vi: "Bạn đang chọn Gộp / Kho phim tùy chỉnh nhưng chưa dán link nào — CineBridge sẽ tạm dùng Cinemeta (tiếng Anh).",
         });
       }
       if (res.length === 0) {
@@ -1813,15 +1834,16 @@ export function renderConfigurePage({
       document.getElementById("torrserverPassword").value = "";
       document.getElementById("torrentAddons").value = (serverObj.torrentAddons || []).join("\\n");
 
-      const catUrl = (serverObj.jellyfinCatalogUrl || STATE.defaultCinemetaUrl).replace(/\\/+$/, "");
-      const isDefaultCat = catUrl === STATE.defaultCinemetaUrl;
-      const isKitsuCat = catUrl === KITSU_CATALOG_URL;
-      document.getElementById("catalogMode").value = isDefaultCat
-        ? "cinemeta"
-        : isKitsuCat
-          ? "kitsu"
-          : "custom";
-      document.getElementById("jellyfinCatalogUrl").value = isDefaultCat || isKitsuCat ? "" : catUrl;
+      const catUrls =
+        Array.isArray(serverObj.jellyfinCatalogUrls) && serverObj.jellyfinCatalogUrls.length > 0
+          ? serverObj.jellyfinCatalogUrls.map((u) => String(u).replace(/\\/+$/, ""))
+          : [(serverObj.jellyfinCatalogUrl || STATE.defaultCinemetaUrl).replace(/\\/+$/, "")];
+      const isDefaultOnly = catUrls.length === 1 && catUrls[0] === STATE.defaultCinemetaUrl;
+      document.getElementById("catalogMode").value = isDefaultOnly ? "cinemeta" : "custom";
+      document.getElementById("jellyfinCatalogUrls").value = isDefaultOnly ? "" : catUrls.join("\\n");
+      const maxViewsSel = document.getElementById("jellyfinMaxViews");
+      const mvStr = String(serverObj.jellyfinMaxViews || 15);
+      maxViewsSel.value = [...maxViewsSel.options].some((o) => o.value === mvStr) ? mvStr : "15";
       document.getElementById("jellyfinServerName").value = serverObj.jellyfinServerName || "";
       document.getElementById("enableSkipIntro").checked = serverObj.enableSkipIntro !== false;
       document.getElementById("enableCatalogProxy").checked = Boolean(serverObj.enableCatalogProxy);
@@ -1964,7 +1986,15 @@ export function renderConfigurePage({
       document.getElementById("switchCustomCatBtn").addEventListener("click", () => {
         document.getElementById("catalogMode").value = "custom";
         updateUrls();
-        document.getElementById("jellyfinCatalogUrl").focus();
+        document.getElementById("jellyfinCatalogUrls").focus();
+      });
+      document.getElementById("addCinemetaBtn").addEventListener("click", () => {
+        const lines = parseCatalogLines();
+        if (!lines.includes(STATE.defaultCinemetaUrl)) {
+          lines.push(STATE.defaultCinemetaUrl);
+          document.getElementById("jellyfinCatalogUrls").value = lines.join("\\n");
+          updateUrls();
+        }
       });
       document.getElementById("subLangs").addEventListener("change", () => {
         const isCustom = document.getElementById("subLangs").value === "custom";
@@ -2024,11 +2054,11 @@ export function renderConfigurePage({
         toast.className = "toast";
         toast.textContent = t("testingCatalog");
         try {
-          const rawUrl = document.getElementById("jellyfinCatalogUrl").value.trim();
+          const urls = parseCatalogLines();
           const res = await fetch(\`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/api/test-backend\`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ target: "catalog", catalogUrl: rawUrl }),
+            body: JSON.stringify({ target: "catalog", catalogUrls: urls }),
           });
           const data = await res.json();
           if (!res.ok) {
@@ -2037,13 +2067,16 @@ export function renderConfigurePage({
             return;
           }
           const r = data.result || {};
-          if (r.reachable) {
-            toast.className = "toast";
-            toast.textContent = \`✅ \${r.name} — \${r.catalogCount} catalogs (\${r.latencyMs}ms)\`;
-          } else {
-            toast.className = "toast err";
-            toast.textContent = \`❌ \${r.error || "Unreachable"}\`;
-          }
+          const items = Array.isArray(r.items) ? r.items : [r];
+          const summary = items
+            .map((it) =>
+              it.reachable
+                ? \`✅ \${it.name} (\${it.catalogCount} catalogs, \${it.latencyMs}ms)\`
+                : \`❌ \${it.url} (\${it.error || "failed"})\`
+            )
+            .join("  |  ");
+          toast.className = r.allReachable ? "toast" : r.reachable ? "toast warn" : "toast err";
+          toast.textContent = summary || (r.reachable ? "✅ OK" : "❌ Unreachable");
         } catch (err) {
           toast.className = "toast err";
           toast.textContent = "❌ " + err.message;

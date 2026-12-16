@@ -28,7 +28,7 @@ import {
   savePersistedDefaults,
   validateAndNormalizeServerSettings,
 } from "./presets.js";
-import { probeCatalogAddon, runSetupDiagnostics } from "./diagnostics.js";
+import { probeCatalogAddons, runSetupDiagnostics } from "./diagnostics.js";
 import { renderConfigurePage } from "./configurePage.js";
 import {
   INFO_HASH_RE,
@@ -325,17 +325,28 @@ export function createBridgeServer(config, deps = {}) {
       if (req.method === "POST" && rest.length === 2 && rest[0] === "api" && rest[1] === "test-backend") {
         const body = await readJsonBody(req);
         if (body?.target === "catalog") {
-          let catalogUrl = config.jellyfinCatalogUrl;
-          const rawUrl = String(body?.catalogUrl || "").trim();
-          if (rawUrl) {
+          const rawSource =
+            body?.catalogUrls !== undefined ? body.catalogUrls : body?.catalogUrl;
+          const rawList = Array.isArray(rawSource)
+            ? rawSource
+            : String(rawSource || "")
+                .split(/[\r\n,]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+          const urls = [];
+          for (const entry of rawList.slice(0, 6)) {
             try {
-              catalogUrl = normalizeAddonBaseUrl(rawUrl);
+              urls.push(normalizeAddonBaseUrl(entry));
             } catch {
-              sendJson(req, res, 400, { ok: false, error: `Invalid Catalog URL: "${rawUrl}"` });
+              sendJson(req, res, 400, { ok: false, error: `Invalid Catalog URL: "${entry}"` });
               return;
             }
           }
-          const result = await probeCatalogAddon(catalogUrl, config.userAgent);
+          const effectiveUrls =
+            urls.length > 0
+              ? urls
+              : config.jellyfinCatalogUrls || [config.jellyfinCatalogUrl];
+          const result = await probeCatalogAddons(effectiveUrls, config.userAgent);
           sendJson(req, res, 200, { ok: result.reachable, result });
           return;
         }

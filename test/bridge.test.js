@@ -1383,4 +1383,218 @@ describe("CineBridge end-to-end", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("merges multiple Catalog Addons simultaneously (fair-share views, duplicate disambiguation, parallel search, meta priority & Stremio proxy routing)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cinebridge-multicat-"));
+
+    const mockCat1 = http.createServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "mock.tmdb.vi",
+            name: "TMDB VI",
+            resources: ["catalog", "meta"],
+            catalogs: [
+              { type: "movie", id: "vi-trend", name: "Phim Lẻ Thịnh Hành", extra: [{ name: "search" }] },
+              { type: "series", id: "vi-series", name: "Phim Bộ Hay" },
+              { type: "movie", id: "popular", name: "Popular" },
+              { type: "movie", id: "now-playing", name: "Đang Chiếu" },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url.startsWith("/catalog/movie/vi-trend")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            metas: [{ id: "tt0133093", type: "movie", name: "Ma Trận (VI)", year: 1999 }],
+          })
+        );
+        return;
+      }
+      if (req.url === "/meta/movie/tt0133093.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            meta: { id: "tt0133093", type: "movie", name: "Ma Trận (Tiếng Việt)", releaseInfo: "1999" },
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ metas: [] }));
+    });
+
+    const mockCat2 = http.createServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "mock.streaming",
+            name: "Streaming",
+            resources: ["catalog"],
+            catalogs: [
+              { type: "movie", id: "netflix-top", name: "Netflix Top 10", extra: [{ name: "search" }] },
+              { type: "movie", id: "apple-tv", name: "Apple TV+" },
+              { type: "movie", id: "popular", name: "Popular" },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url.startsWith("/catalog/movie/netflix-top")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            metas: [{ id: "tt1375666", type: "movie", name: "Inception (Netflix)", year: 2010 }],
+          })
+        );
+        return;
+      }
+      if (req.url.startsWith("/catalog/movie/popular")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            metas: [{ id: "tt0816692", type: "movie", name: "Interstellar (Streaming)", year: 2014 }],
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ metas: [] }));
+    });
+
+    const cat1Url = await listenOnEphemeralPort(mockCat1);
+    const cat2Url = await listenOnEphemeralPort(mockCat2);
+
+    const cfg = loadConfig({
+      SECRET_TOKEN: SECRET,
+      STREMIO_INTERNAL_URL: stremioUrl,
+      TORRENT_ADDONS: torrentAddonUrl,
+      SUBTITLE_ADDONS: subtitleAddonUrl,
+      ENABLE_JELLYFIN_API: "true",
+      DATA_DIR: tmpDir,
+      ENABLE_OPENSUBTITLES_DIRECT: "false",
+      ENABLE_SKIP_INTRO: "false",
+      LOG_LEVEL: "silent",
+    });
+
+    const bridge = createBridgeServer(cfg);
+    const bridgeUrl = await listenOnEphemeralPort(bridge);
+
+    try {
+      // 1. Test probing both catalogs in parallel before saving
+      const probeRes = await (
+        await fetch(`${bridgeUrl}/${SECRET}/api/test-backend`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target: "catalog", catalogUrls: [cat1Url, cat2Url] }),
+        })
+      ).json();
+      assert.equal(probeRes.ok, true);
+      assert.equal(probeRes.result.totalAddons, 2);
+      assert.equal(probeRes.result.allReachable, true);
+      assert.equal(probeRes.result.catalogCount, 7);
+
+      // 2. Save BOTH catalog addons live with jellyfinMaxViews=6 + enableCatalogProxy=true
+      const saveRes = await (
+        await fetch(`${bridgeUrl}/${SECRET}/api/save-defaults`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            serverSettings: {
+              jellyfinCatalogUrls: [cat1Url, cat2Url],
+              jellyfinMaxViews: 6,
+              enableCatalogProxy: true,
+            },
+          }),
+        })
+      ).json();
+      assert.equal(saveRes.ok, true);
+      assert.deepEqual(saveRes.serverSettings.jellyfinCatalogUrls, [cat1Url, cat2Url]);
+
+      // 3. Verify Swiftfin /jf Views merges BOTH addons with fair-share quota (3 from each = 6) & disambiguated "Popular"
+      const auth = await (
+        await fetch(`${bridgeUrl}/jf/Users/AuthenticateByName`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ Username: "admin", Pw: SECRET }),
+        })
+      ).json();
+      const jfHeaders = { "X-Emby-Token": auth.AccessToken };
+
+      const views = await (
+        await fetch(`${bridgeUrl}/jf/Users/${auth.User.Id}/Views`, { headers: jfHeaders })
+      ).json();
+      assert.equal(views.Items.length, 6);
+      const viewNames = views.Items.map((v) => v.Name);
+      assert.ok(viewNames.some((n) => n.includes("Phim Lẻ Thịnh Hành")), `Missing addon #1 shelf: ${viewNames}`);
+      assert.ok(viewNames.some((n) => n.includes("Netflix Top 10")), `Missing addon #2 shelf: ${viewNames}`);
+      assert.ok(
+        viewNames.some((n) => n.includes("Popular") && n.includes("TMDB VI")) &&
+          viewNames.some((n) => n.includes("Popular") && n.includes("Streaming")),
+        `Expected disambiguated Popular shelves, got: ${viewNames}`
+      );
+
+      // 4. Browsing Addon #2's Netflix shelf returns Addon #2 items; Meta prefers Addon #1 (Vietnamese)
+      const netflixView = views.Items.find((v) => v.Name.includes("Netflix Top 10"));
+      const netflixItems = await (
+        await fetch(`${bridgeUrl}/jf/Users/${auth.User.Id}/Items?ParentId=${netflixView.Id}`, {
+          headers: jfHeaders,
+        })
+      ).json();
+      assert.ok(netflixItems.Items.some((it) => it.Name.includes("Inception")));
+
+      const matrixId = encodeImdbItemId("movie", "tt0133093");
+      const matrixItem = await (
+        await fetch(`${bridgeUrl}/jf/Users/${auth.User.Id}/Items/${matrixId}`, {
+          headers: jfHeaders,
+        })
+      ).json();
+      assert.equal(matrixItem.Name, "Ma Trận (Tiếng Việt)");
+
+      // 5. Parallel search merges results from BOTH catalog addons
+      const searchRes = await (
+        await fetch(`${bridgeUrl}/jf/Users/${auth.User.Id}/Items?SearchTerm=matrix&Recursive=true`, {
+          headers: jfHeaders,
+        })
+      ).json();
+      const searchNames = searchRes.Items.map((it) => it.Name);
+      assert.ok(searchNames.some((n) => n.includes("Ma Trận")));
+      assert.ok(searchNames.some((n) => n.includes("Inception")));
+
+      // 6. Stremio Single-URL Catalog Proxy merges all 7 catalogs and routes colliding `cb1_popular` to Addon #2!
+      const manifest = await (await fetch(`${bridgeUrl}/${SECRET}/manifest.json`)).json();
+      assert.equal(manifest.catalogs.length, 7);
+      const collidingCat = manifest.catalogs.find((c) => c.id === "cb1_popular");
+      assert.ok(collidingCat, "Expected colliding catalog id to be namespaced as cb1_popular");
+      const proxiedPop = await (
+        await fetch(`${bridgeUrl}/${SECRET}/catalog/movie/cb1_popular.json`)
+      ).json();
+      assert.equal(proxiedPop.metas[0].name, "Interstellar (Streaming)");
+
+      // 7. Persistence across simulated restart preserves multi-catalog array & maxViews
+      const cfgReloaded = loadConfig({
+        SECRET_TOKEN: SECRET,
+        STREMIO_INTERNAL_URL: stremioUrl,
+        DATA_DIR: tmpDir,
+        ENABLE_OPENSUBTITLES_DIRECT: "false",
+        LOG_LEVEL: "silent",
+      });
+      const bridgeReloaded = createBridgeServer(cfgReloaded);
+      try {
+        assert.deepEqual(cfgReloaded.jellyfinCatalogUrls, [cat1Url, cat2Url]);
+        assert.equal(cfgReloaded.jellyfinMaxViews, 6);
+      } finally {
+        await closeServer(bridgeReloaded);
+      }
+    } finally {
+      await closeServer(bridge);
+      await closeServer(mockCat1);
+      await closeServer(mockCat2);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

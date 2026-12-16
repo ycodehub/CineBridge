@@ -86,6 +86,38 @@ export async function probeCatalogAddon(catalogBaseUrl, userAgent = "CineBridge"
 }
 
 /**
+ * Probes one or multiple Stremio catalog addon `/manifest.json` endpoints in parallel.
+ */
+export async function probeCatalogAddons(catalogBaseUrls = [], userAgent = "CineBridge", timeoutMs = 3500) {
+  const list = (Array.isArray(catalogBaseUrls) ? catalogBaseUrls : [catalogBaseUrls])
+    .map((u) => String(u || "").trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const effective = list.length > 0 ? [...new Set(list)] : [DEFAULT_CINEMETA_URL];
+  const results = await Promise.all(
+    effective.map((u) => probeCatalogAddon(u, userAgent, timeoutMs))
+  );
+  const reachableResults = results.filter((r) => r.reachable);
+  const totalCatalogs = reachableResults.reduce((acc, r) => acc + (r.catalogCount || 0), 0);
+  const first = results[0];
+  return {
+    reachable: reachableResults.length > 0,
+    allReachable: reachableResults.length === results.length,
+    totalAddons: results.length,
+    reachableCount: reachableResults.length,
+    url: first?.url || DEFAULT_CINEMETA_URL,
+    isDefault: results.length === 1 && Boolean(first?.isDefault),
+    name:
+      results.length === 1
+        ? first?.name || (first?.isDefault ? "Cinemeta" : "Custom Catalog")
+        : `${reachableResults.length}/${results.length} addons`,
+    catalogCount: totalCatalogs,
+    latencyMs: Math.max(0, ...results.map((r) => r.latencyMs || 0)),
+    error: reachableResults.length === 0 ? first?.error || "Connection failed" : null,
+    items: results,
+  };
+}
+
+/**
  * Evaluates all live setup & configuration diagnostics for `/configure` and `/api/diagnostics`.
  */
 export async function runSetupDiagnostics({
@@ -110,17 +142,28 @@ export async function runSetupDiagnostics({
     error: null,
   };
 
+  const catalogUrls =
+    Array.isArray(config.jellyfinCatalogUrls) && config.jellyfinCatalogUrls.length > 0
+      ? config.jellyfinCatalogUrls
+      : [config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL];
+
   let catalog = {
     reachable: true,
-    url: config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL,
-    isDefault: (config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL) === DEFAULT_CINEMETA_URL,
+    allReachable: true,
+    totalAddons: catalogUrls.length,
+    reachableCount: catalogUrls.length,
+    url: catalogUrls[0],
+    isDefault: catalogUrls.length === 1 && catalogUrls[0] === DEFAULT_CINEMETA_URL,
     name:
-      (config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL) === DEFAULT_CINEMETA_URL
-        ? "Cinemeta"
-        : "Custom Catalog",
+      catalogUrls.length === 1
+        ? catalogUrls[0] === DEFAULT_CINEMETA_URL
+          ? "Cinemeta"
+          : "Custom Catalog"
+        : `${catalogUrls.length} addons`,
     catalogCount: 0,
     latencyMs: 0,
     error: null,
+    items: [],
   };
 
   if (probeNetwork) {
@@ -128,7 +171,7 @@ export async function runSetupDiagnostics({
       stremioClient?.testBackend
         ? stremioClient.testBackend()
         : Promise.resolve(backend),
-      probeCatalogAddon(config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL, config.userAgent),
+      probeCatalogAddons(catalogUrls, config.userAgent),
     ]);
     backend = { ...backend, ...backendRes };
     catalog = catalogRes;
@@ -235,16 +278,26 @@ export async function runSetupDiagnostics({
       id: "catalog_unreachable",
       level: "warn",
       target: "card-catalog",
-      en: `Catalog addon at ${catalog.url} failed to respond (${catalog.error}). CineBridge will fall back to Cinemeta (English) until reachable.`,
-      vi: `Kho phim tại ${catalog.url} không phản hồi (${catalog.error}). CineBridge sẽ tạm dùng kho dự phòng Cinemeta (tiếng Anh).`,
+      en: `None of the configured catalog addons responded (${catalog.error}). CineBridge will fall back to Cinemeta (English) until reachable.`,
+      vi: `Không có kho phim nào phản hồi (${catalog.error}). CineBridge sẽ tạm dùng kho dự phòng Cinemeta (tiếng Anh).`,
+    });
+  } else if (probeNetwork && catalog.totalAddons > 1 && !catalog.allReachable) {
+    const failed = (catalog.items || []).filter((i) => !i.reachable);
+    const failedSummary = failed.map((f) => `${f.url} (${f.error})`).join(", ");
+    issues.push({
+      id: "catalog_partial_unreachable",
+      level: "warn",
+      target: "card-catalog",
+      en: `${failed.length} of ${catalog.totalAddons} catalog addons failed to respond: ${failedSummary}. Other configured catalogs remain active.`,
+      vi: `${failed.length}/${catalog.totalAddons} kho phim không phản hồi: ${failedSummary}. Các kho phim còn lại vẫn hoạt động bình thường.`,
     });
   } else if (catalog.isDefault) {
     issues.push({
       id: "catalog_default_info",
       level: "info",
       target: "card-catalog",
-      en: "Using default English catalog (Cinemeta). Want localized titles & descriptions (Vietnamese, Spanish, Japanese...)? Paste a TMDB Discover+ or TMDB Addon URL in Catalog & Metadata below.",
-      vi: "Đang dùng kho phim mặc định tiếng Anh (Cinemeta). Muốn tiêu đề & mô tả tiếng Việt, dán link manifest của TMDB Discover+ vào mục Kho phim & Metadata bên dưới (đổi ngay không cần restart).",
+      en: "Using default English catalog (Cinemeta). Want localized titles (Vietnamese, Spanish, Japanese...) or Netflix/Disney+/Trakt shelves? Add 1 or more catalog addons in Section 2.",
+      vi: "Đang dùng kho phim mặc định tiếng Anh (Cinemeta). Muốn tên phim Tiếng Việt và kệ Netflix/Disney+/Trakt? Thêm 1 hoặc nhiều Catalog Addon ở Mục 2 bên dưới (đổi ngay không cần restart).",
     });
   }
 

@@ -203,6 +203,17 @@ export function loadConfig(env = process.env) {
       ? normalizeAddonBaseUrl(process.env.CATALOG_PROXY_URL)
       : "";
 
+    const rawJellyfinCatalogs = parseList(
+      process.env.JELLYFIN_CATALOG_URL || "https://v3-cinemeta.strem.io",
+      ["https://v3-cinemeta.strem.io"]
+    );
+    const jellyfinCatalogUrls = [
+      ...new Set(rawJellyfinCatalogs.map(normalizeAddonBaseUrl).filter(Boolean)),
+    ].slice(0, 6);
+    if (jellyfinCatalogUrls.length === 0) {
+      jellyfinCatalogUrls.push("https://v3-cinemeta.strem.io");
+    }
+
     const dataDirRaw =
       (process.env.DATA_DIR || process.env.JELLYFIN_DATA_DIR || "").trim() ||
       (process.env.DATA_DIR === undefined &&
@@ -295,13 +306,12 @@ export function loadConfig(env = process.env) {
       jellyfinPassword: (process.env.JELLYFIN_PASSWORD || "").trim(),
       jellyfinServerName: (process.env.JELLYFIN_SERVER_NAME || "").trim(),
       jellyfinIsAdmin: parseBoolEnv("JELLYFIN_IS_ADMIN", false),
-      jellyfinCatalogUrl: normalizeAddonBaseUrl(
-        process.env.JELLYFIN_CATALOG_URL || "https://v3-cinemeta.strem.io"
-      ),
+      jellyfinCatalogUrl: jellyfinCatalogUrls[0],
+      jellyfinCatalogUrls,
       jellyfinFallbackCatalogUrl: normalizeAddonBaseUrl(
         process.env.JELLYFIN_FALLBACK_CATALOG_URL || "https://v3-cinemeta.strem.io"
       ),
-      jellyfinMaxViews: parseIntEnv("JELLYFIN_MAX_VIEWS", 10, 2, 20),
+      jellyfinMaxViews: parseIntEnv("JELLYFIN_MAX_VIEWS", 15, 2, 25),
       jellyfinDataDir: dataDirRaw,
       enableSkipIntro: parseBoolEnv("ENABLE_SKIP_INTRO", true),
       skipIntroBaseUrl: (process.env.SKIP_INTRO_BASE_URL || "https://api.theintrodb.org")

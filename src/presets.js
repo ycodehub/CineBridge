@@ -148,6 +148,10 @@ export function applyRuntimeDefaults(config, prefs) {
 }
 
 export function getServerSettings(config, { includeSecrets = false } = {}) {
+  const catalogUrls =
+    Array.isArray(config.jellyfinCatalogUrls) && config.jellyfinCatalogUrls.length > 0
+      ? [...config.jellyfinCatalogUrls]
+      : [config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL];
   const base = {
     streamBackend: config.streamBackend || "stremio",
     streamMode: config.streamMode || "proxy",
@@ -158,7 +162,9 @@ export function getServerSettings(config, { includeSecrets = false } = {}) {
     torrserverUsername: config.torrserverUsername || "",
     hasTorrserverPassword: Boolean(config.torrserverPassword || config.torrserverAuthHeader),
     torrentAddons: Array.isArray(config.torrentAddons) ? [...config.torrentAddons] : [],
-    jellyfinCatalogUrl: config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL,
+    jellyfinCatalogUrl: catalogUrls[0],
+    jellyfinCatalogUrls: catalogUrls,
+    jellyfinMaxViews: Number(config.jellyfinMaxViews) || 15,
     enableCatalogProxy: Boolean(config.enableCatalogProxy),
     catalogProxyUrl: config.catalogProxyUrl || "",
     enableSkipIntro: config.enableSkipIntro !== false,
@@ -272,16 +278,38 @@ export function validateAndNormalizeServerSettings(raw, config) {
     next.torrentAddons = normalized;
   }
 
-  if (raw.jellyfinCatalogUrl !== undefined) {
-    const s = String(raw.jellyfinCatalogUrl ?? "").trim();
-    if (!s) {
-      next.jellyfinCatalogUrl = DEFAULT_CINEMETA_URL;
-    } else {
+  if (raw.jellyfinCatalogUrls !== undefined || raw.jellyfinCatalogUrl !== undefined) {
+    const source =
+      raw.jellyfinCatalogUrls !== undefined ? raw.jellyfinCatalogUrls : raw.jellyfinCatalogUrl;
+    const rawList = Array.isArray(source)
+      ? source
+      : String(source ?? "")
+          .split(/[\r\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const normalized = [];
+    const seen = new Set();
+    for (const entry of rawList.slice(0, 6)) {
+      const s = String(entry || "").trim();
+      if (!s) continue;
       try {
-        next.jellyfinCatalogUrl = normalizeAddonBaseUrl(s);
+        const u = normalizeAddonBaseUrl(s);
+        if (u && !seen.has(u)) {
+          seen.add(u);
+          normalized.push(u);
+        }
       } catch {
         errors.push(`Invalid Catalog Addon URL: "${s}"`);
       }
+    }
+    next.jellyfinCatalogUrls = normalized.length > 0 ? normalized : [DEFAULT_CINEMETA_URL];
+    next.jellyfinCatalogUrl = next.jellyfinCatalogUrls[0];
+  }
+
+  if (raw.jellyfinMaxViews !== undefined) {
+    const n = Number.parseInt(String(raw.jellyfinMaxViews), 10);
+    if (Number.isFinite(n)) {
+      next.jellyfinMaxViews = Math.min(25, Math.max(2, n));
     }
   }
 
@@ -348,7 +376,7 @@ export function applyServerSettings(config, settings) {
   }
 
   const prevBackend = `${config.streamBackend}|${config.streamMode}|${config.stremioInternalUrl}|${config.torrserverUrl}|${config.torrserverAuthHeader}`;
-  const prevCatalog = `${config.jellyfinCatalogUrl}|${config.enableCatalogProxy}|${config.catalogProxyUrl}`;
+  const prevCatalog = `${JSON.stringify(config.jellyfinCatalogUrls || [config.jellyfinCatalogUrl])}|${config.jellyfinMaxViews}|${config.enableCatalogProxy}|${config.catalogProxyUrl}`;
   const prevAddons = JSON.stringify(config.torrentAddons || []);
 
   if (VALID_STREAM_BACKENDS.includes(settings.streamBackend)) {
@@ -386,8 +414,15 @@ export function applyServerSettings(config, settings) {
   if (Array.isArray(settings.torrentAddons)) {
     config.torrentAddons = [...settings.torrentAddons];
   }
-  if (typeof settings.jellyfinCatalogUrl === "string" && settings.jellyfinCatalogUrl) {
+  if (Array.isArray(settings.jellyfinCatalogUrls) && settings.jellyfinCatalogUrls.length > 0) {
+    config.jellyfinCatalogUrls = [...settings.jellyfinCatalogUrls];
+    config.jellyfinCatalogUrl = settings.jellyfinCatalogUrls[0];
+  } else if (typeof settings.jellyfinCatalogUrl === "string" && settings.jellyfinCatalogUrl) {
     config.jellyfinCatalogUrl = settings.jellyfinCatalogUrl;
+    config.jellyfinCatalogUrls = [settings.jellyfinCatalogUrl];
+  }
+  if (Number.isFinite(settings.jellyfinMaxViews)) {
+    config.jellyfinMaxViews = Math.min(25, Math.max(2, settings.jellyfinMaxViews));
   }
   if (typeof settings.enableCatalogProxy === "boolean") {
     config.enableCatalogProxy = settings.enableCatalogProxy;
@@ -406,7 +441,7 @@ export function applyServerSettings(config, settings) {
   }
 
   const nextBackend = `${config.streamBackend}|${config.streamMode}|${config.stremioInternalUrl}|${config.torrserverUrl}|${config.torrserverAuthHeader}`;
-  const nextCatalog = `${config.jellyfinCatalogUrl}|${config.enableCatalogProxy}|${config.catalogProxyUrl}`;
+  const nextCatalog = `${JSON.stringify(config.jellyfinCatalogUrls || [config.jellyfinCatalogUrl])}|${config.jellyfinMaxViews}|${config.enableCatalogProxy}|${config.catalogProxyUrl}`;
   const nextAddons = JSON.stringify(config.torrentAddons || []);
 
   return {

@@ -266,7 +266,6 @@ export class JellyfinMetadataStore {
   constructor(config, logger = console) {
     this.config = config;
     this.logger = logger;
-    this.maxViews = config.jellyfinMaxViews || 10;
 
     this.descriptorCache = new SingleFlightCache(3_600_000, 10); // 1h manifest cache
     this.catalogCache = new SingleFlightCache(900_000, 300); // 15 min
@@ -294,12 +293,25 @@ export class JellyfinMetadataStore {
     this._loadUserSettings();
   }
 
+  get primaryBases() {
+    const raw =
+      Array.isArray(this.config.jellyfinCatalogUrls) && this.config.jellyfinCatalogUrls.length > 0
+        ? this.config.jellyfinCatalogUrls
+        : [this.config.jellyfinCatalogUrl || DEFAULT_FALLBACK_CATALOG];
+    const clean = [...new Set(raw.map((u) => String(u || "").trim().replace(/\/+$/, "")).filter(Boolean))];
+    return clean.length > 0 ? clean : [DEFAULT_FALLBACK_CATALOG];
+  }
+
   get primaryBase() {
-    return (this.config.jellyfinCatalogUrl || DEFAULT_FALLBACK_CATALOG).replace(/\/+$/, "");
+    return this.primaryBases[0];
   }
 
   get fallbackBase() {
     return (this.config.jellyfinFallbackCatalogUrl || DEFAULT_FALLBACK_CATALOG).replace(/\/+$/, "");
+  }
+
+  get maxViews() {
+    return Number(this.config.jellyfinMaxViews) || 15;
   }
 
   clearCatalogCaches() {
@@ -878,108 +890,195 @@ export class JellyfinMetadataStore {
   }
 
   /**
-   * Discovers browse views, search catalogs, and meta support from `JELLYFIN_CATALOG_URL/manifest.json`.
-   * Falls back cleanly to Cinemeta defaults when using Cinemeta or if manifest fetch fails.
+   * Discovers and merges browse views, search catalogs, and meta sources across
+   * ONE OR MULTIPLE configured Stremio catalog addons in parallel.
+   * Uses fair-share view budgeting so verbose addons never starve other configured addons.
    */
   async getCatalogDescriptor() {
-    if (this.primaryBase === DEFAULT_FALLBACK_CATALOG) {
-      return buildDefaultCinemetaDescriptor(this.primaryBase);
+    const bases = this.primaryBases;
+    if (bases.length === 1 && bases[0] === DEFAULT_FALLBACK_CATALOG) {
+      return buildDefaultCinemetaDescriptor(bases[0]);
     }
 
-    return this.descriptorCache.getOrLoad(this.primaryBase, async () => {
-      try {
-        const manifest = await this._fetchJson(`${this.primaryBase}/manifest.json`, 6000);
+    const cacheKey = `${bases.join("|")}|max=${this.maxViews}`;
+    return this.descriptorCache.getOrLoad(cacheKey, async () => {
+      const manifests = await Promise.all(
+        bases.map(async (baseUrl) => {
+          if (baseUrl === DEFAULT_FALLBACK_CATALOG) {
+            return {
+              baseUrl,
+              addonName: "Cinemeta",
+              manifest: {
+                name: "Cinemeta",
+                resources: ["catalog", "meta"],
+                catalogs: [
+                  { type: "movie", id: "top", name: "Movies", pageSize: 100, extra: [{ name: "search" }, { name: "genre" }] },
+                  { type: "series", id: "top", name: "TV Shows", pageSize: 100, extra: [{ name: "search" }, { name: "genre" }] },
+                ],
+              },
+            };
+          }
+          try {
+            const manifest = await this._fetchJson(`${baseUrl}/manifest.json`, 6000);
+            const addonName = String(manifest?.name || "Catalog").trim();
+            return { baseUrl, addonName, manifest };
+          } catch (err) {
+            this.logger.warn?.(
+              `[jellyfin] primary catalog manifest failed (${baseUrl}), skipping/falling back: ${err.message}`
+            );
+            return null;
+          }
+        })
+      );
+
+      const healthy = manifests.filter(Boolean);
+      if (healthy.length === 0) {
+        return buildDefaultCinemetaDescriptor(this.fallbackBase);
+      }
+
+      const searchCatalogs = { movie: [], series: [] };
+      const seenSearch = new Set();
+      const metaSources = [];
+      const browseGroups = [];
+
+      for (const { baseUrl, addonName, manifest } of healthy) {
+        if (hasResource(manifest, "meta") && !metaSources.includes(baseUrl)) {
+          metaSources.push(baseUrl);
+        }
+
         const rawCatalogs = Array.isArray(manifest?.catalogs) ? manifest.catalogs : [];
         const relevant = rawCatalogs.filter(
           (c) => c && (c.type === "movie" || c.type === "series") && c.id
         );
 
-        const searchCatalogs = { movie: null, series: null };
-        const browseCandidates = [];
-
+        const groupCandidates = [];
         for (const cat of relevant) {
-          if (supportsSearchExtra(cat) && !searchCatalogs[cat.type]) {
-            searchCatalogs[cat.type] = {
-              catalogId: String(cat.id),
-              sourceUrl: this.primaryBase,
-            };
+          if (supportsSearchExtra(cat)) {
+            const sKey = `${cat.type}|${baseUrl}|${cat.id}`;
+            if (!seenSearch.has(sKey)) {
+              seenSearch.add(sKey);
+              searchCatalogs[cat.type].push({
+                catalogId: String(cat.id),
+                sourceUrl: baseUrl,
+              });
+            }
           }
           if (!isSearchRequiredCatalog(cat)) {
-            browseCandidates.push(cat);
+            groupCandidates.push({
+              ...cat,
+              _sourceUrl: baseUrl,
+              _addonName: addonName,
+            });
           }
         }
-
-        // Detect duplicate names across movie & series (e.g. "Trending This Week" in both)
-        const nameCounts = new Map();
-        for (const cat of browseCandidates) {
-          const baseName = String(cat.name || cat.id).trim();
-          nameCounts.set(baseName.toLowerCase(), (nameCounts.get(baseName.toLowerCase()) || 0) + 1);
+        if (groupCandidates.length > 0) {
+          browseGroups.push(groupCandidates);
         }
+      }
 
-        // Preserve stable IDs: first movie browse catalog -> LIB_MOVIES_ID (1),
-        // first series browse catalog -> LIB_SERIES_ID (2), remaining -> 3..N
-        const firstMovieIdx = browseCandidates.findIndex((c) => c.type === "movie");
-        const firstSeriesIdx = browseCandidates.findIndex((c) => c.type === "series");
-
-        const views = [];
-        let nextExtraIdx = 3;
-
-        const formatViewName = (cat) => {
-          const rawName = String(cat.name || cat.id).trim();
-          const typeSuffix = cat.type === "movie" ? "Movies" : "TV Shows";
-          if ((nameCounts.get(rawName.toLowerCase()) || 0) > 1) {
-            return `${rawName} (${typeSuffix})`;
-          }
-          return rawName;
-        };
-
-        browseCandidates.slice(0, this.maxViews).forEach((cat, idx) => {
-          let viewId;
-          if (idx === firstMovieIdx) viewId = LIB_MOVIES_ID;
-          else if (idx === firstSeriesIdx) viewId = LIB_SERIES_ID;
-          else {
-            viewId = encodeLibraryId(nextExtraIdx);
-            nextExtraIdx += 1;
-          }
-
-          const genreOptions = extractCatalogGenreOptions(cat);
-          for (const g of genreOptions) {
-            const gId = encodeGenreId(g);
-            if (gId && !this.manifestGenres.has(gId)) this.manifestGenres.set(gId, g);
-          }
-
-          views.push({
-            id: viewId,
-            name: formatViewName(cat),
-            type: cat.type,
-            collectionType: cat.type === "movie" ? "movies" : "tvshows",
-            catalogId: String(cat.id),
-            sourceUrl: this.primaryBase,
-            pageSize: Number(cat.pageSize) > 0 ? Number(cat.pageSize) : 20,
-            genreOptions,
-          });
-        });
-
-        // If primary addon had no browseable movie/series catalogs at all, fall back to Cinemeta views
-        if (views.length === 0) {
-          return buildDefaultCinemetaDescriptor(this.fallbackBase);
-        }
-
-        return {
-          baseUrl: this.primaryBase,
-          hasMeta: hasResource(manifest, "meta"),
-          views,
-          searchCatalogs: {
-            movie: searchCatalogs.movie || { catalogId: "top", sourceUrl: this.fallbackBase },
-            series: searchCatalogs.series || { catalogId: "top", sourceUrl: this.fallbackBase },
-          },
-        };
-      } catch (err) {
-        this.logger.warn?.(
-          `[jellyfin] primary catalog manifest failed (${this.primaryBase}), falling back to Cinemeta: ${err.message}`
-        );
+      if (browseGroups.length === 0) {
         return buildDefaultCinemetaDescriptor(this.fallbackBase);
       }
+
+      // Fair-share view budgeting so Addon #2/#3 are never starved by a large Addon #1
+      const maxViews = this.maxViews;
+      let selectedCandidates = [];
+      if (browseGroups.length === 1) {
+        selectedCandidates = browseGroups[0].slice(0, maxViews);
+      } else {
+        const floor = Math.max(2, Math.floor(maxViews / browseGroups.length));
+        const quotas = browseGroups.map((g) => Math.min(g.length, floor));
+        let used = quotas.reduce((a, b) => a + b, 0);
+        let remaining = Math.max(0, maxViews - used);
+        for (let i = 0; i < browseGroups.length && remaining > 0; i += 1) {
+          const extraAvailable = browseGroups[i].length - quotas[i];
+          if (extraAvailable > 0) {
+            const add = Math.min(extraAvailable, remaining);
+            quotas[i] += add;
+            remaining -= add;
+          }
+        }
+        for (let i = 0; i < browseGroups.length; i += 1) {
+          selectedCandidates.push(...browseGroups[i].slice(0, quotas[i]));
+        }
+      }
+
+      // Disambiguate duplicate names across types (movie vs series) and across addons
+      const nameTypeCounts = new Map();
+      const nameTotalCounts = new Map();
+      for (const cat of selectedCandidates) {
+        const baseName = String(cat.name || cat.id).trim().toLowerCase();
+        nameTotalCounts.set(baseName, (nameTotalCounts.get(baseName) || 0) + 1);
+        const ntKey = `${baseName}|${cat.type}`;
+        nameTypeCounts.set(ntKey, (nameTypeCounts.get(ntKey) || 0) + 1);
+      }
+
+      const firstMovieIdx = selectedCandidates.findIndex((c) => c.type === "movie");
+      const firstSeriesIdx = selectedCandidates.findIndex((c) => c.type === "series");
+
+      const views = [];
+      let nextExtraIdx = 3;
+
+      const formatViewName = (cat) => {
+        const rawName = String(cat.name || cat.id).trim();
+        const lower = rawName.toLowerCase();
+        const typeSuffix = cat.type === "movie" ? "Movies" : "TV Shows";
+        const sameNameAndType = (nameTypeCounts.get(`${lower}|${cat.type}`) || 0) > 1;
+        const sameNameDiffType = (nameTotalCounts.get(lower) || 0) > (nameTypeCounts.get(`${lower}|${cat.type}`) || 0);
+        let label = rawName;
+        if (sameNameDiffType) label = `${label} (${typeSuffix})`;
+        if (sameNameAndType && cat._addonName) {
+          const shortAddon = cat._addonName.slice(0, 18).trim();
+          label = `${label} · ${shortAddon}`;
+        }
+        return label;
+      };
+
+      selectedCandidates.forEach((cat, idx) => {
+        let viewId;
+        if (idx === firstMovieIdx) viewId = LIB_MOVIES_ID;
+        else if (idx === firstSeriesIdx) viewId = LIB_SERIES_ID;
+        else {
+          viewId = encodeLibraryId(nextExtraIdx);
+          nextExtraIdx += 1;
+        }
+
+        const genreOptions = extractCatalogGenreOptions(cat);
+        for (const g of genreOptions) {
+          const gId = encodeGenreId(g);
+          if (gId && !this.manifestGenres.has(gId)) this.manifestGenres.set(gId, g);
+        }
+
+        views.push({
+          id: viewId,
+          name: formatViewName(cat),
+          type: cat.type,
+          collectionType: cat.type === "movie" ? "movies" : "tvshows",
+          catalogId: String(cat.id),
+          sourceUrl: cat._sourceUrl,
+          addonName: cat._addonName,
+          pageSize: Number(cat.pageSize) > 0 ? Number(cat.pageSize) : 20,
+          genreOptions,
+        });
+      });
+
+      return {
+        baseUrl: healthy[0].baseUrl,
+        baseUrls: healthy.map((h) => h.baseUrl),
+        metaSources,
+        hasMeta: metaSources.length > 0,
+        views,
+        searchCatalogs: {
+          movie:
+            searchCatalogs.movie.length > 0
+              ? searchCatalogs.movie
+              : [{ catalogId: "top", sourceUrl: this.fallbackBase }],
+          series:
+            searchCatalogs.series.length > 0
+              ? searchCatalogs.series
+              : [{ catalogId: "top", sourceUrl: this.fallbackBase }],
+        },
+      };
     });
   }
 
@@ -1090,12 +1189,26 @@ export class JellyfinMetadataStore {
     const desc = await this.getCatalogDescriptor();
 
     if (search) {
-      const target = desc.searchCatalogs[type];
-      const primaryMetas = target
-        ? await this._fetchCatalogUrl(target.sourceUrl, type, target.catalogId, { search })
-        : [];
-      if (primaryMetas.length > 0 || target?.sourceUrl === this.fallbackBase) {
-        return primaryMetas;
+      const rawTarget = desc.searchCatalogs[type];
+      const targets = Array.isArray(rawTarget) ? rawTarget : rawTarget ? [rawTarget] : [];
+      const selected = targets.slice(0, 2);
+      const lists = await Promise.all(
+        selected.map((target) =>
+          this._fetchCatalogUrl(target.sourceUrl, type, target.catalogId, { search })
+        )
+      );
+      const seen = new Set();
+      const merged = [];
+      for (const list of lists) {
+        for (const meta of Array.isArray(list) ? list : []) {
+          const k = String(meta?.imdb_id || meta?.imdbId || meta?.id || "");
+          if (!k || seen.has(k)) continue;
+          seen.add(k);
+          merged.push(meta);
+        }
+      }
+      if (merged.length > 0 || selected.some((t) => t.sourceUrl === this.fallbackBase)) {
+        return merged;
       }
       return this._fetchCatalogUrl(this.fallbackBase, type, "top", { search });
     }
@@ -1159,21 +1272,30 @@ export class JellyfinMetadataStore {
    * automatically falling back to (or merging episode lists from) Cinemeta when needed.
    */
   async fetchMeta(type, imdbId) {
-    const key = `${this.primaryBase}|${type}|${imdbId}`;
+    const key = `${this.primaryBases.join("|")}|${type}|${imdbId}`;
     return this.metaCache.getOrLoad(key, async () => {
       const desc = await this.getCatalogDescriptor();
       let primaryMeta = null;
 
-      if (desc.hasMeta && desc.baseUrl !== this.fallbackBase) {
+      const metaBases =
+        Array.isArray(desc.metaSources) && desc.metaSources.length > 0
+          ? desc.metaSources
+          : desc.hasMeta && desc.baseUrl
+            ? [desc.baseUrl]
+            : [];
+
+      for (const baseUrl of metaBases) {
+        if (baseUrl === this.fallbackBase) continue;
         try {
-          const url = `${desc.baseUrl}/meta/${encodeURIComponent(type)}/${encodeURIComponent(imdbId)}.json`;
+          const url = `${baseUrl}/meta/${encodeURIComponent(type)}/${encodeURIComponent(imdbId)}.json`;
           const data = await this._fetchJson(url, 6000);
           if (data?.meta && typeof data.meta === "object") {
             primaryMeta = data.meta;
+            break;
           }
         } catch (err) {
           this.logger.warn?.(
-            `[jellyfin] primary meta failed (${type}/${imdbId}), using Cinemeta fallback: ${err.message}`
+            `[jellyfin] primary meta failed (${baseUrl} ${type}/${imdbId}), trying next/fallback: ${err.message}`
           );
         }
       }
