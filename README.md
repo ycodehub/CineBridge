@@ -103,7 +103,7 @@ docker compose -f examples/docker-compose.torrserver.yml up -d
 docker compose -f examples/docker-compose.debrid.yml up -d
 ```
 
-> **Synology DSM users:** Use [`docker-compose.synology.yml`](./docker-compose.synology.yml) directly inside **Container Manager → Project** (no SSH required). See [`README.vi.md`](./README.vi.md) for step-by-step DSM Reverse Proxy instructions.
+> **Synology DSM users:** Paste [`docker-compose.synology.yml`](./docker-compose.synology.yml) directly into **Container Manager → Project** (no SSH required), then configure the built-in DSM Reverse Proxy below.
 
 ### 3. Verify
 
@@ -150,6 +150,17 @@ server {
 }
 ```
 *(CineBridge also automatically emits `X-Accel-Buffering: no` on all video streams so Nginx / Synology DSM Reverse Proxy disables buffering without custom edits.)*
+</details>
+
+<details>
+<summary><strong>Synology DSM Reverse Proxy</strong></summary>
+
+Go to **Control Panel → Login Portal → Advanced → Reverse Proxy → Create**:
+- **Source:** Protocol `HTTPS`, Hostname `cinebridge.yourdomain.com`, Port `443`
+- **Destination:** Protocol `HTTP`, Hostname `127.0.0.1`, Port `7000`
+- **Custom Header:** Click **Create → WebSocket** (`Upgrade` & `Connection`)
+- **Advanced Settings:** Increase Proxy read/send timeouts to `3600` seconds
+
 </details>
 
 ---

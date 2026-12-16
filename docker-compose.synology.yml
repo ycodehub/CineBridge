@@ -1,12 +1,16 @@
 # ==============================================================================
-# CineBridge — Mẫu dành riêng cho Synology DSM (Container Manager -> Project)
+# CineBridge — Synology DSM Template (Container Manager -> Project)
 #
-# Hướng dẫn nhanh (KHÔNG cần SSH):
-# 1. Thay `SECRET_TOKEN`, `ADDON_PUBLIC_URL` (và `JELLYFIN_CATALOG_URL` nếu muốn kho Tiếng Việt).
-# 2. Nối container `stremio-server` sẵn có vào network `stremio-net`
-#    (hoặc bỏ comment khối `stremio-server` để chạy gộp 2 container trong 1 Project).
-# 3. Lưu ý quyền ghi `/data` trên Synology: giữ dòng `user: "1026:100"` (hoặc dùng named volume
-#    `cinebridge_data:/data` để tránh lỗi EACCES khi bấm Lưu cấu hình trên web `/configure`).
+# Quick start (NO SSH required):
+# 1. Replace `SECRET_TOKEN`, `ADDON_PUBLIC_URL` (and optionally set
+#    `PREFERRED_SUB_LANGS` or `JELLYFIN_CATALOG_URL` for localized metadata).
+# 2. Attach your existing `stremio-server` container to `stremio-net`
+#    (or uncomment the `stremio-server` service below to run both together).
+# 3. Persistent `/data` permissions on Synology:
+#    - Using the named Docker volume `cinebridge_data:/data` works out-of-the-box.
+#    - If you switch to a host bind-mount (e.g. `/volume1/docker/cinebridge:/data`),
+#      uncomment `user: "1026:100"` (or grant Read/Write to UID 1000 in File Station)
+#      to avoid `EACCES` when saving defaults from `/configure`.
 # ==============================================================================
 
 services:
@@ -16,8 +20,8 @@ services:
   #   restart: unless-stopped
   #   environment:
   #     - NO_CORS=1
-  #     # Mẹo tăng bộ đệm đĩa (vd 10GB): sửa `"cacheSize": 10737418240`
-  #     # trong `/volume1/docker/stremio-server/server-settings.json` rồi restart stremio-server.
+  #     # Tip to raise disk cache (e.g. 10GB): set `"cacheSize": 10737418240`
+  #     # in `/volume1/docker/stremio-server/server-settings.json`, then restart stremio-server.
   #   volumes:
   #     - /volume1/docker/stremio-server:/root/.stremio-server
   #   networks:
@@ -27,13 +31,12 @@ services:
     image: ghcr.io/ycodehub/cinebridge:latest
     container_name: cinebridge
     restart: unless-stopped
-    # Chạy bằng UID:GID mặc định của admin Synology nếu bạn bind-mount thư mục thật vào /data
-    # (hoặc dùng named volume `cinebridge_data:/data` bên dưới thì không cần dòng `user` này).
+    # Uncomment if bind-mounting a Synology shared folder to `/data` (default admin UID:GID):
     # user: "1026:100"
     environment:
       - HOST=0.0.0.0
       - PORT=7000
-      - SECRET_TOKEN=thay-bang-chuoi-ngau-nhien-48-ky-tu
+      - SECRET_TOKEN=change-me-to-a-long-random-48-char-token
       - ADDON_PUBLIC_URL=https://cinebridge.yourdomain.com
       - STREAM_BACKEND=stremio
       - STREAM_MODE=proxy
@@ -41,7 +44,8 @@ services:
       - DEFAULT_TORRENT_SOURCES=torrentio,stremthru,torrentsdb
       - DEFAULT_RESOLUTIONS=4k,1080p,720p,480p
       - DEFAULT_SORT_BY=balanced
-      - PREFERRED_SUB_LANGS=vie,eng
+      # Any ISO 639-2 language(s), e.g. `eng`, `vie,eng`, `spa,eng`, `fra,eng`, `jpn,eng`
+      - PREFERRED_SUB_LANGS=eng
       - ONLY_PREFERRED_SUB_LANGS=true
       - SUB_LABEL_MODE=hybrid
       - BILINGUAL_MODE=l2-l1
@@ -49,7 +53,7 @@ services:
       - BILINGUAL_STYLE=gold
       - ENABLE_JELLYFIN_API=true
       - JELLYFIN_USERNAME=admin
-      # Dán link manifest.json kho phim Tiếng Việt (vd TMDB Discover+) vào đây:
+      # Optional: paste any Stremio catalog/meta addon manifest URL (e.g. TMDB Discover+):
       # - JELLYFIN_CATALOG_URL=https://tmdb-discover-plus.elfhosted.com/<your-id>/manifest.json
       - JELLYFIN_IS_ADMIN=false
       - ENABLE_SKIP_INTRO=true
@@ -58,7 +62,7 @@ services:
       - "127.0.0.1:7000:7000"
     volumes:
       - cinebridge_data:/data
-      # Hoặc bind-mount thư mục thật (nhớ bật `user: "1026:100"` ở trên hoặc cấp quyền ghi UID 1000):
+      # Or bind-mount a Synology folder (remember to enable `user: "1026:100"` above):
       # - /volume1/docker/cinebridge:/data
     networks:
       - stremio-net
