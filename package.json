@@ -1,0 +1,26 @@
+{
+  "name": "cinebridge",
+  "version": "1.0.0",
+  "description": "Self-hosted Stremio Addon & Jellyfin 10.10 Virtual Server bridging Stremio Server, TorrServer, or Debrid streams to Swiftfin, Streamyfin, Infuse, Reelo & Vidi with real-time bilingual subtitles and Skip Intro.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "jellyfin",
+    "swiftfin",
+    "streamyfin",
+    "infuse",
+    "stremio",
+    "torrserver",
+    "bilingual-subtitles",
+    "self-hosted",
+    "docker"
+  ],
+  "license": "MIT"
+}

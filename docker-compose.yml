@@ -1,0 +1,53 @@
+# ==============================================================================
+# CineBridge — Standard Self-Hosted Stack (Stremio Server + CineBridge)
+# Works on Linux, macOS, Synology, TrueNAS, Unraid, Raspberry Pi (amd64 & arm64)
+#
+# Quick start:
+#   1. cp .env.example .env && nano .env   (set SECRET_TOKEN & ADDON_PUBLIC_URL)
+#   2. docker compose up -d
+# ==============================================================================
+
+services:
+  stremio-server:
+    image: stremio/server:latest
+    container_name: stremio-server
+    restart: unless-stopped
+    environment:
+      - NO_CORS=1
+      # - CASTING_DISABLED=1
+    volumes:
+      - stremio_cache:/root/.stremio-server
+    networks:
+      - cinebridge-net
+
+  cinebridge:
+    image: ghcr.io/ycodehub/cinebridge:latest
+    # Uncomment below to build locally instead of pulling GHCR image:
+    # build: .
+    container_name: cinebridge
+    restart: unless-stopped
+    depends_on:
+      - stremio-server
+    env_file:
+      - .env
+    environment:
+      - HOST=0.0.0.0
+      - PORT=7000
+      - STREAM_BACKEND=stremio
+      - STREMIO_INTERNAL_URL=http://stremio-server:11470
+      - DATA_DIR=/data
+    ports:
+      # Bind to localhost so your reverse proxy (Nginx / Caddy / Traefik / DSM) terminates HTTPS
+      - "127.0.0.1:7000:7000"
+    volumes:
+      - cinebridge_data:/data
+    networks:
+      - cinebridge-net
+
+networks:
+  cinebridge-net:
+    driver: bridge
+
+volumes:
+  stremio_cache:
+  cinebridge_data:

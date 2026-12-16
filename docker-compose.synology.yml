@@ -1,0 +1,71 @@
+# ==============================================================================
+# CineBridge — Mẫu dành riêng cho Synology DSM (Container Manager -> Project)
+#
+# Hướng dẫn nhanh (KHÔNG cần SSH):
+# 1. Thay `SECRET_TOKEN`, `ADDON_PUBLIC_URL` (và `JELLYFIN_CATALOG_URL` nếu muốn kho Tiếng Việt).
+# 2. Nối container `stremio-server` sẵn có vào network `stremio-net`
+#    (hoặc bỏ comment khối `stremio-server` để chạy gộp 2 container trong 1 Project).
+# 3. Lưu ý quyền ghi `/data` trên Synology: giữ dòng `user: "1026:100"` (hoặc dùng named volume
+#    `cinebridge_data:/data` để tránh lỗi EACCES khi bấm Lưu cấu hình trên web `/configure`).
+# ==============================================================================
+
+services:
+  # stremio-server:
+  #   image: stremio/server:latest
+  #   container_name: stremio-server
+  #   restart: unless-stopped
+  #   environment:
+  #     - NO_CORS=1
+  #     # Mẹo tăng bộ đệm đĩa (vd 10GB): sửa `"cacheSize": 10737418240`
+  #     # trong `/volume1/docker/stremio-server/server-settings.json` rồi restart stremio-server.
+  #   volumes:
+  #     - /volume1/docker/stremio-server:/root/.stremio-server
+  #   networks:
+  #     - stremio-net
+
+  cinebridge:
+    image: ghcr.io/ycodehub/cinebridge:latest
+    container_name: cinebridge
+    restart: unless-stopped
+    # Chạy bằng UID:GID mặc định của admin Synology nếu bạn bind-mount thư mục thật vào /data
+    # (hoặc dùng named volume `cinebridge_data:/data` bên dưới thì không cần dòng `user` này).
+    # user: "1026:100"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=7000
+      - SECRET_TOKEN=thay-bang-chuoi-ngau-nhien-48-ky-tu
+      - ADDON_PUBLIC_URL=https://cinebridge.yourdomain.com
+      - STREAM_BACKEND=stremio
+      - STREAM_MODE=proxy
+      - STREMIO_INTERNAL_URL=http://stremio-server:11470
+      - DEFAULT_TORRENT_SOURCES=torrentio,stremthru,torrentsdb
+      - DEFAULT_RESOLUTIONS=4k,1080p,720p,480p
+      - DEFAULT_SORT_BY=balanced
+      - PREFERRED_SUB_LANGS=vie,eng
+      - ONLY_PREFERRED_SUB_LANGS=true
+      - SUB_LABEL_MODE=hybrid
+      - BILINGUAL_MODE=l2-l1
+      - BILINGUAL_AUTO=none
+      - BILINGUAL_STYLE=gold
+      - ENABLE_JELLYFIN_API=true
+      - JELLYFIN_USERNAME=admin
+      # Dán link manifest.json kho phim Tiếng Việt (vd TMDB Discover+) vào đây:
+      # - JELLYFIN_CATALOG_URL=https://tmdb-discover-plus.elfhosted.com/<your-id>/manifest.json
+      - JELLYFIN_IS_ADMIN=false
+      - ENABLE_SKIP_INTRO=true
+      - DATA_DIR=/data
+    ports:
+      - "127.0.0.1:7000:7000"
+    volumes:
+      - cinebridge_data:/data
+      # Hoặc bind-mount thư mục thật (nhớ bật `user: "1026:100"` ở trên hoặc cấp quyền ghi UID 1000):
+      # - /volume1/docker/cinebridge:/data
+    networks:
+      - stremio-net
+
+networks:
+  stremio-net:
+    external: true
+
+volumes:
+  cinebridge_data:

@@ -1,0 +1,1198 @@
+/**
+ * Dynamic Stremio Catalog & Metadata store for the Jellyfin Virtual Server (/jf).
+ *
+ * Automatically inspects `/manifest.json` of `JELLYFIN_CATALOG_URL` (e.g. TMDB Discover+ Vietnamese,
+ * TMDB Addon, Cinemeta, AIOMetadata) to discover:
+ * - Browse catalogs -> exposed directly as Home Screen Libraries (Views) in Swiftfin/Streamyfin.
+ * - Search catalogs -> used for native Vietnamese & English search in Swiftfin.
+ * - Meta resource -> provides Vietnamese titles, overviews, genres, posters, and episode titles.
+ *
+ * Always falls back safely to Cinemeta (`JELLYFIN_FALLBACK_CATALOG_URL`) if the primary addon
+ * times out, fails, lacks `meta`, or is missing series episode lists.
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { SingleFlightCache } from "../utils.js";
+import { CircuitBreaker } from "../resilience.js";
+import {
+  LIB_MOVIES_ID,
+  LIB_SERIES_ID,
+  decodeJellyfinId,
+  encodeGenreId,
+  encodeImdbItemId,
+  encodeLibraryId,
+  encodePersonId,
+} from "./ids.js";
+
+const DEFAULT_FALLBACK_CATALOG = "https://v3-cinemeta.strem.io";
+const CATALOG_STALE_TTL_MS = 2_700_000; // 45 min Stale-While-Revalidate window
+const META_STALE_TTL_MS = 7_200_000; // 2h Stale-While-Revalidate window
+
+// Maps localized TMDB Vietnamese genre names & common aliases to canonical English catalog options
+const GENRE_ALIAS_CANDIDATES = new Map([
+  ["phim hành động", ["Action", "Action & Adventure"]],
+  ["hành động", ["Action", "Action & Adventure"]],
+  ["action", ["Action", "Action & Adventure"]],
+  ["phim phiêu lưu", ["Adventure", "Action & Adventure"]],
+  ["phiêu lưu", ["Adventure", "Action & Adventure"]],
+  ["adventure", ["Adventure", "Action & Adventure"]],
+  ["phim hành động & phiêu lưu", ["Action & Adventure", "Action", "Adventure"]],
+  ["hành động & phiêu lưu", ["Action & Adventure", "Action", "Adventure"]],
+  ["action & adventure", ["Action & Adventure", "Action", "Adventure"]],
+  ["phim hoạt hình", ["Animation"]],
+  ["hoạt hình", ["Animation"]],
+  ["animation", ["Animation"]],
+  ["phim hài", ["Comedy"]],
+  ["hài", ["Comedy"]],
+  ["comedy", ["Comedy"]],
+  ["phim hình sự", ["Crime"]],
+  ["hình sự", ["Crime"]],
+  ["crime", ["Crime"]],
+  ["phim tài liệu", ["Documentary"]],
+  ["tài liệu", ["Documentary"]],
+  ["documentary", ["Documentary"]],
+  ["phim chính kịch", ["Drama"]],
+  ["chính kịch", ["Drama"]],
+  ["drama", ["Drama"]],
+  ["phim gia đình", ["Family"]],
+  ["gia đình", ["Family"]],
+  ["family", ["Family"]],
+  ["phim giả tưởng", ["Fantasy", "Sci-Fi & Fantasy"]],
+  ["giả tưởng", ["Fantasy", "Sci-Fi & Fantasy"]],
+  ["fantasy", ["Fantasy", "Sci-Fi & Fantasy"]],
+  ["phim khoa học viễn tưởng", ["Science Fiction", "Sci-Fi", "Sci-Fi & Fantasy"]],
+  ["khoa học viễn tưởng", ["Science Fiction", "Sci-Fi", "Sci-Fi & Fantasy"]],
+  ["sci-fi", ["Sci-Fi", "Science Fiction", "Sci-Fi & Fantasy"]],
+  ["science fiction", ["Science Fiction", "Sci-Fi", "Sci-Fi & Fantasy"]],
+  ["phim khoa học viễn tưởng & giả tưởng", ["Sci-Fi & Fantasy", "Science Fiction", "Sci-Fi", "Fantasy"]],
+  ["khoa học viễn tưởng & giả tưởng", ["Sci-Fi & Fantasy", "Science Fiction", "Sci-Fi", "Fantasy"]],
+  ["sci-fi & fantasy", ["Sci-Fi & Fantasy", "Science Fiction", "Sci-Fi", "Fantasy"]],
+  ["phim lịch sử", ["History"]],
+  ["lịch sử", ["History"]],
+  ["history", ["History"]],
+  ["phim kinh dị", ["Horror"]],
+  ["kinh dị", ["Horror"]],
+  ["horror", ["Horror"]],
+  ["phim nhạc", ["Music"]],
+  ["phim âm nhạc", ["Music"]],
+  ["âm nhạc", ["Music"]],
+  ["music", ["Music"]],
+  ["phim bí ẩn", ["Mystery"]],
+  ["bí ẩn", ["Mystery"]],
+  ["mystery", ["Mystery"]],
+  ["phim lãng mạn", ["Romance"]],
+  ["lãng mạn", ["Romance"]],
+  ["romance", ["Romance"]],
+  ["phim gây cấn", ["Thriller"]],
+  ["gây cấn", ["Thriller"]],
+  ["thriller", ["Thriller"]],
+  ["chương trình truyền hình", ["TV Movie"]],
+  ["phim truyền hình", ["TV Movie"]],
+  ["tv movie", ["TV Movie"]],
+  ["phim chiến tranh", ["War", "War & Politics"]],
+  ["chiến tranh", ["War", "War & Politics"]],
+  ["war", ["War", "War & Politics"]],
+  ["phim chiến tranh & chính trị", ["War & Politics", "War"]],
+  ["chiến tranh & chính trị", ["War & Politics", "War"]],
+  ["war & politics", ["War & Politics", "War"]],
+  ["phim miền tây", ["Western"]],
+  ["miền tây", ["Western"]],
+  ["western", ["Western"]],
+  ["trẻ em", ["Kids", "Family"]],
+  ["phim trẻ em", ["Kids", "Family"]],
+  ["kids", ["Kids", "Family"]],
+  ["tin tức", ["News"]],
+  ["news", ["News"]],
+  ["thực tế", ["Reality"]],
+  ["truyền hình thực tế", ["Reality"]],
+  ["reality", ["Reality"]],
+  ["phim dài tập", ["Soap"]],
+  ["soap", ["Soap"]],
+  ["trò chuyện", ["Talk"]],
+  ["talk", ["Talk"]],
+]);
+
+/**
+ * Translates any localized or aliased genre name (e.g. Vietnamese `"Phim Hành Động"`, `"Sci-Fi"`)
+ * into the exact option accepted by a catalog addon's `extra[genre].options` (e.g. `"Action"`, `"Science Fiction"`).
+ */
+export function resolveGenreForCatalog(rawGenre, type = "movie", allowedOptions = []) {
+  const clean = String(rawGenre || "").trim();
+  if (!clean) return "";
+  const lower = clean.toLowerCase();
+
+  const normalizedAllowed = Array.isArray(allowedOptions)
+    ? allowedOptions.filter((o) => typeof o === "string" && o.trim() && o.toLowerCase() !== "all")
+    : [];
+
+  if (normalizedAllowed.length > 0) {
+    // 1. Direct case-insensitive match
+    const direct = normalizedAllowed.find((o) => o.toLowerCase() === lower);
+    if (direct) return direct;
+
+    // 2. Match via VI <-> EN alias table (prefer series-style compound genres for series)
+    const baseCandidates = GENRE_ALIAS_CANDIDATES.get(lower) || [];
+    const orderedCandidates =
+      type === "series"
+        ? [
+            ...baseCandidates.filter((c) => c.includes("&")),
+            ...baseCandidates.filter((c) => !c.includes("&")),
+          ]
+        : [
+            ...baseCandidates.filter((c) => !c.includes("&")),
+            ...baseCandidates.filter((c) => c.includes("&")),
+          ];
+
+    for (const candidate of orderedCandidates) {
+      const hit = normalizedAllowed.find((o) => o.toLowerCase() === candidate.toLowerCase());
+      if (hit) return hit;
+    }
+    return "";
+  }
+
+  // Fallback when catalog didn't publish explicit options (e.g. generic addon / Cinemeta)
+  const fallbackCandidates = GENRE_ALIAS_CANDIDATES.get(lower);
+  if (fallbackCandidates?.length) {
+    return type === "series"
+      ? fallbackCandidates.find((c) => c.includes("&")) || fallbackCandidates[0]
+      : fallbackCandidates[0];
+  }
+  return clean;
+}
+
+function extractCatalogGenreOptions(cat) {
+  const extra = Array.isArray(cat?.extra) ? cat.extra : [];
+  const genreExtra = extra.find((e) => e && e.name === "genre");
+  const opts = Array.isArray(genreExtra?.options) ? genreExtra.options : [];
+  return opts
+    .map((o) => String(o || "").trim())
+    .filter((o) => o && o.toLowerCase() !== "all");
+}
+
+const FALLBACK_GENRES = [
+  "Action",
+  "Adventure",
+  "Animation",
+  "Comedy",
+  "Crime",
+  "Documentary",
+  "Drama",
+  "Family",
+  "Fantasy",
+  "Horror",
+  "Mystery",
+  "Romance",
+  "Sci-Fi",
+  "Thriller",
+];
+
+export const DEFAULT_USER_CONFIG = {
+  PlayDefaultAudioTrack: true,
+  AudioLanguagePreference: "",
+  SubtitleLanguagePreference: "",
+  DisplayMissingEpisodes: false,
+  GroupedFolders: [],
+  SubtitleMode: "Default",
+  DisplayCollectionsView: false,
+  EnableLocalPassword: false,
+  OrderedViews: [],
+  LatestItemsExcludes: [],
+  MyMediaExcludes: [],
+  HidePlayedInLatest: false,
+  RememberAudioSelections: true,
+  RememberSubtitleSelections: true,
+  EnableNextEpisodeAutoPlay: true,
+};
+
+function buildDefaultCinemetaDescriptor(baseUrl) {
+  return {
+    baseUrl,
+    hasMeta: true,
+    views: [
+      {
+        id: LIB_MOVIES_ID,
+        name: "Movies",
+        type: "movie",
+        collectionType: "movies",
+        catalogId: "top",
+        sourceUrl: baseUrl,
+        pageSize: 100,
+      },
+      {
+        id: LIB_SERIES_ID,
+        name: "TV Shows",
+        type: "series",
+        collectionType: "tvshows",
+        catalogId: "top",
+        sourceUrl: baseUrl,
+        pageSize: 100,
+      },
+    ],
+    searchCatalogs: {
+      movie: { catalogId: "top", sourceUrl: baseUrl },
+      series: { catalogId: "top", sourceUrl: baseUrl },
+    },
+  };
+}
+
+function hasResource(manifest, resourceName) {
+  const resources = Array.isArray(manifest?.resources) ? manifest.resources : [];
+  return resources.some((r) =>
+    typeof r === "string" ? r === resourceName : r && r.name === resourceName
+  );
+}
+
+function isSearchRequiredCatalog(cat) {
+  const extra = Array.isArray(cat?.extra) ? cat.extra : [];
+  const searchExtra = extra.find((e) => e && e.name === "search");
+  if (!searchExtra) return false;
+  if (searchExtra.isRequired) return true;
+  // Also treat catalogs explicitly named/id'd as search-only (e.g. `tmdb-search-movie`)
+  const idLower = String(cat.id || "").toLowerCase();
+  const nameLower = String(cat.name || "").toLowerCase();
+  return idLower.includes("search") || nameLower.includes("search");
+}
+
+function supportsSearchExtra(cat) {
+  const extra = Array.isArray(cat?.extra) ? cat.extra : [];
+  if (extra.some((e) => e && e.name === "search")) return true;
+  const extraSupported = Array.isArray(cat?.extraSupported) ? cat.extraSupported : [];
+  return extraSupported.includes("search");
+}
+
+export class JellyfinMetadataStore {
+  constructor(config, logger = console) {
+    this.config = config;
+    this.logger = logger;
+    this.primaryBase = (config.jellyfinCatalogUrl || DEFAULT_FALLBACK_CATALOG).replace(/\/+$/, "");
+    this.fallbackBase = (
+      config.jellyfinFallbackCatalogUrl || DEFAULT_FALLBACK_CATALOG
+    ).replace(/\/+$/, "");
+    this.maxViews = config.jellyfinMaxViews || 10;
+
+    this.descriptorCache = new SingleFlightCache(3_600_000, 10); // 1h manifest cache
+    this.catalogCache = new SingleFlightCache(900_000, 300); // 15 min
+    this.metaCache = new SingleFlightCache(1_800_000, 1000); // 30 min
+    this.imageMap = new SingleFlightCache(3_600_000, 5000); // 60 min
+    this.segmentsCache = new SingleFlightCache(86_400_000, 1000); // 24h Skip Intro cache
+    this.segmentsBreaker = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 120_000 });
+
+    this.watchState = new Map();
+    this.userConfig = { ...DEFAULT_USER_CONFIG };
+    this.displayPrefs = new Map();
+    this.knownGenres = new Map(); // genreId -> displayName (from seen catalog/meta items)
+    this.manifestGenres = new Map(); // genreId -> displayName (pre-loaded from manifest extra.options)
+    this.knownPersons = new Map(); // personId -> { id, name, role, photo }
+
+    this.stateFile = config.jellyfinDataDir
+      ? path.join(config.jellyfinDataDir, "watch-state.json")
+      : "";
+    this.settingsFile = config.jellyfinDataDir
+      ? path.join(config.jellyfinDataDir, "user-settings.json")
+      : "";
+    this._saveTimer = null;
+    this._settingsSaveTimer = null;
+    this._loadWatchState();
+    this._loadUserSettings();
+  }
+
+  _loadWatchState() {
+    if (!this.stateFile) return;
+    try {
+      if (fs.existsSync(this.stateFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            this.watchState.set(k, v);
+          }
+        }
+      }
+    } catch (err) {
+      this.logger.warn?.(`[jellyfin] could not load watch state: ${err.message}`);
+    }
+  }
+
+  _loadUserSettings() {
+    if (!this.settingsFile) return;
+    try {
+      if (fs.existsSync(this.settingsFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.settingsFile, "utf8"));
+        if (parsed?.userConfig && typeof parsed.userConfig === "object") {
+          this.userConfig = { ...DEFAULT_USER_CONFIG, ...parsed.userConfig };
+        }
+        if (parsed?.displayPrefs && typeof parsed.displayPrefs === "object") {
+          for (const [k, v] of Object.entries(parsed.displayPrefs)) {
+            if (v && typeof v === "object") this.displayPrefs.set(k, v);
+          }
+        }
+      }
+    } catch (err) {
+      this.logger.warn?.(`[jellyfin] could not load user settings: ${err.message}`);
+    }
+  }
+
+  _scheduleSave() {
+    if (!this.stateFile) return;
+    if (this._saveTimer) return;
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      try {
+        fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+        const obj = Object.fromEntries(this.watchState.entries());
+        fs.writeFileSync(this.stateFile, JSON.stringify(obj, null, 2), "utf8");
+      } catch (err) {
+        this.logger.warn?.(`[jellyfin] could not save watch state: ${err.message}`);
+      }
+    }, 1000);
+    this._saveTimer.unref?.();
+  }
+
+  _scheduleSettingsSave() {
+    if (!this.settingsFile) return;
+    if (this._settingsSaveTimer) return;
+    this._settingsSaveTimer = setTimeout(() => {
+      this._settingsSaveTimer = null;
+      try {
+        fs.mkdirSync(path.dirname(this.settingsFile), { recursive: true });
+        const payload = {
+          userConfig: this.userConfig,
+          displayPrefs: Object.fromEntries(this.displayPrefs.entries()),
+        };
+        fs.writeFileSync(this.settingsFile, JSON.stringify(payload, null, 2), "utf8");
+      } catch (err) {
+        this.logger.warn?.(`[jellyfin] could not save user settings: ${err.message}`);
+      }
+    }, 500);
+    this._settingsSaveTimer.unref?.();
+  }
+
+  getUserConfig(defaultOrderedViews = [LIB_MOVIES_ID, LIB_SERIES_ID]) {
+    const merged = { ...DEFAULT_USER_CONFIG, ...this.userConfig };
+    if (!Array.isArray(merged.OrderedViews) || merged.OrderedViews.length === 0) {
+      merged.OrderedViews = [...defaultOrderedViews];
+    }
+    return merged;
+  }
+
+  updateUserConfig(patch) {
+    if (!patch || typeof patch !== "object") return this.getUserConfig();
+    const allowedKeys = Object.keys(DEFAULT_USER_CONFIG);
+    for (const key of allowedKeys) {
+      const camelKey = key[0].toLowerCase() + key.slice(1);
+      if (patch[key] !== undefined) {
+        this.userConfig[key] = patch[key];
+      } else if (patch[camelKey] !== undefined) {
+        this.userConfig[key] = patch[camelKey];
+      }
+    }
+    this._scheduleSettingsSave();
+    return this.getUserConfig();
+  }
+
+  getDisplayPreferences(prefId = "usersettings", client = "Swiftfin") {
+    const key = String(prefId || "usersettings").toLowerCase();
+    const saved = this.displayPrefs.get(key);
+    return {
+      Id: prefId || "usersettings",
+      SortBy: "SortName",
+      SortOrder: "Ascending",
+      RememberIndexing: false,
+      RememberSorting: false,
+      PrimaryImageHeight: 250,
+      PrimaryImageWidth: 250,
+      CustomPrefs: {},
+      ScrollDirection: "Horizontal",
+      ShowBackdrop: true,
+      ShowSidebar: false,
+      Client: client || "Swiftfin",
+      ...(saved || {}),
+    };
+  }
+
+  updateDisplayPreferences(prefId = "usersettings", body = {}) {
+    const key = String(prefId || "usersettings").toLowerCase();
+    const prev = this.getDisplayPreferences(prefId);
+    const next = {
+      ...prev,
+      ...(body && typeof body === "object" ? body : {}),
+      Id: prefId || prev.Id,
+      CustomPrefs: {
+        ...(prev.CustomPrefs || {}),
+        ...(body?.CustomPrefs && typeof body.CustomPrefs === "object" ? body.CustomPrefs : {}),
+      },
+    };
+    this.displayPrefs.set(key, next);
+    this._scheduleSettingsSave();
+    return next;
+  }
+
+  rememberGenres(genres) {
+    if (!Array.isArray(genres)) return;
+    for (const raw of genres) {
+      const name = String(raw || "").trim();
+      if (!name) continue;
+      const id = encodeGenreId(name);
+      if (id && !this.knownGenres.has(id)) {
+        if (this.knownGenres.size >= 200) {
+          const oldest = this.knownGenres.keys().next().value;
+          if (oldest) this.knownGenres.delete(oldest);
+        }
+        this.knownGenres.set(id, name);
+      }
+    }
+  }
+
+  getKnownGenres() {
+    if (this.knownGenres.size > 0) {
+      return [...this.knownGenres.entries()]
+        .map(([id, name]) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    }
+    if (this.manifestGenres.size > 0) {
+      return [...this.manifestGenres.entries()]
+        .map(([id, name]) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return FALLBACK_GENRES.map((name) => ({ id: encodeGenreId(name), name }));
+  }
+
+  getGenreNameById(genreId) {
+    const direct = this.knownGenres.get(genreId) || this.manifestGenres.get(genreId);
+    if (direct) return direct;
+    const fallback = FALLBACK_GENRES.find((name) => encodeGenreId(name) === genreId);
+    return fallback || "";
+  }
+
+  rememberPerson(name, role = "Actor", photo = "") {
+    const clean = String(name || "").trim();
+    if (!clean) return null;
+    const id = encodePersonId(clean);
+    if (!id) return null;
+    const cleanPhoto = typeof photo === "string" && /^https?:\/\//i.test(photo.trim()) ? photo.trim() : "";
+    const existing = this.knownPersons.get(id);
+    if (!existing) {
+      if (this.knownPersons.size >= 1000) {
+        const oldest = this.knownPersons.keys().next().value;
+        if (oldest) this.knownPersons.delete(oldest);
+      }
+      this.knownPersons.set(id, { id, name: clean, role: role || "Actor", photo: cleanPhoto });
+    } else if (cleanPhoto && !existing.photo) {
+      existing.photo = cleanPhoto;
+    }
+    if (cleanPhoto) {
+      this.rememberImage(id, "primary", cleanPhoto);
+    }
+    return id;
+  }
+
+  getPersonById(personId) {
+    return this.knownPersons.get(personId) || null;
+  }
+
+  getKnownPersons(limit = 50) {
+    return [...this.knownPersons.values()].slice(0, limit);
+  }
+
+  getUserData(itemId) {
+    const row = this.watchState.get(itemId);
+    return {
+      PlaybackPositionTicks: row?.positionTicks || 0,
+      PlayCount: row?.playCount || 0,
+      IsFavorite: Boolean(row?.isFavorite),
+      Played: Boolean(row?.played),
+      LastPlayedDate: row?.lastPlayedDate || undefined,
+      PlayedPercentage: row?.playedPercentage || undefined,
+      Key: itemId,
+      ItemId: itemId,
+    };
+  }
+
+  updateProgress(itemId, { positionTicks = 0, runtimeTicks = 0, played = null } = {}) {
+    const prev = this.watchState.get(itemId) || {};
+    const pos = Math.max(0, Number(positionTicks) || 0);
+    const pct =
+      runtimeTicks > 0
+        ? Math.min(100, Math.round((pos / runtimeTicks) * 1000) / 10)
+        : prev.playedPercentage;
+    const isPlayed =
+      played !== null
+        ? Boolean(played)
+        : pct !== undefined && pct >= 90
+          ? true
+          : Boolean(prev.played);
+
+    const next = {
+      ...prev,
+      positionTicks: isPlayed ? 0 : pos,
+      playCount: isPlayed ? Math.max(1, prev.playCount || 0) : prev.playCount || 0,
+      played: isPlayed,
+      playedPercentage: isPlayed ? 100 : pct,
+      lastPlayedDate: new Date().toISOString(),
+    };
+    this.watchState.set(itemId, next);
+    this._scheduleSave();
+    return this.getUserData(itemId);
+  }
+
+  setPlayed(itemId, played) {
+    const prev = this.watchState.get(itemId) || {};
+    const next = {
+      ...prev,
+      positionTicks: 0,
+      played: Boolean(played),
+      playCount: played ? Math.max(1, prev.playCount || 0) : 0,
+      playedPercentage: played ? 100 : 0,
+      lastPlayedDate: new Date().toISOString(),
+    };
+    this.watchState.set(itemId, next);
+    this._scheduleSave();
+    return this.getUserData(itemId);
+  }
+
+  /**
+   * Computes real watched/unplayed episode statistics for a Series or single Season
+   * so Swiftfin displays accurate unplayed badges and completion progress.
+   */
+  getCollectionWatchStats(imdbId, videos = [], { seasonNumber = null } = {}) {
+    const list = (Array.isArray(videos) ? videos : []).filter((v) => {
+      const s = Number.parseInt(v?.season, 10);
+      const e = Number.parseInt(v?.episode ?? v?.number, 10);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) return false;
+      if (seasonNumber !== null) return s === seasonNumber;
+      return s > 0; // Exclude Season 0 Specials from series-level regular count
+    });
+
+    const totalEpisodes = list.length;
+    if (totalEpisodes === 0) {
+      return {
+        totalEpisodes: 0,
+        playedEpisodes: 0,
+        unplayedCount: undefined,
+        playedPercentage: undefined,
+        allPlayed: false,
+      };
+    }
+
+    let playedEpisodes = 0;
+    for (const v of list) {
+      const s = Number.parseInt(v.season, 10);
+      const e = Number.parseInt(v.episode ?? v.number, 10);
+      const epId = encodeImdbItemId("episode", imdbId, s, e);
+      if (epId && this.watchState.get(epId)?.played) {
+        playedEpisodes += 1;
+      }
+    }
+
+    const unplayedCount = Math.max(0, totalEpisodes - playedEpisodes);
+    const playedPercentage = Math.round((playedEpisodes / totalEpisodes) * 1000) / 10;
+    return {
+      totalEpisodes,
+      playedEpisodes,
+      unplayedCount,
+      playedPercentage,
+      allPlayed: playedEpisodes === totalEpisodes,
+    };
+  }
+
+  /**
+   * Cascades Mark Played / Unplayed across all episodes of a Season or Series
+   * so checkmarks, unplayed badges, and Next Up stay 100% in sync.
+   */
+  setCollectionPlayed(collectionItemId, imdbId, videos = [], played, { seasonNumber = null } = {}) {
+    const nowIso = new Date().toISOString();
+    const list = (Array.isArray(videos) ? videos : []).filter((v) => {
+      const s = Number.parseInt(v?.season, 10);
+      const e = Number.parseInt(v?.episode ?? v?.number, 10);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) return false;
+      if (seasonNumber !== null) return s === seasonNumber;
+      return s > 0;
+    });
+
+    for (const v of list) {
+      const s = Number.parseInt(v.season, 10);
+      const e = Number.parseInt(v.episode ?? v.number, 10);
+      const epId = encodeImdbItemId("episode", imdbId, s, e);
+      if (!epId) continue;
+      const prev = this.watchState.get(epId) || {};
+      this.watchState.set(epId, {
+        ...prev,
+        positionTicks: 0,
+        played: Boolean(played),
+        playCount: played ? Math.max(1, prev.playCount || 0) : 0,
+        playedPercentage: played ? 100 : 0,
+        lastPlayedDate: nowIso,
+      });
+    }
+
+    const base = this.setPlayed(collectionItemId, played);
+    const stats = this.getCollectionWatchStats(imdbId, videos, { seasonNumber });
+    return {
+      ...base,
+      UnplayedItemCount: stats.unplayedCount,
+      PlayedPercentage: stats.playedPercentage ?? base.PlayedPercentage,
+      Played: stats.totalEpisodes > 0 ? stats.allPlayed : base.Played,
+    };
+  }
+
+  /**
+   * Fetches Skip Intro / Recap / Credits segments from TheIntroDB v2 (zero API key,
+   * 24h cached, strict 1.8s timeout + CircuitBreaker so it never stalls playback).
+   */
+  async fetchMediaSegments(decoded, runtimeTicks = 0) {
+    if (!this.config.enableSkipIntro || !this.config.skipIntroBaseUrl) return [];
+    if (!decoded?.imdbId || (decoded.kind !== "movie" && decoded.kind !== "episode")) {
+      return [];
+    }
+
+    const cacheKey = `${decoded.id}|${runtimeTicks || 0}`;
+    const breakerKey = `segments:${this.config.skipIntroBaseUrl}`;
+
+    return this.segmentsCache.getOrLoad(
+      cacheKey,
+      async () => {
+        if (!this.segmentsBreaker.canRequest(breakerKey)) return [];
+        const qs = new URLSearchParams({ imdb_id: decoded.imdbId });
+        if (decoded.kind === "episode") {
+          qs.set("season", String(decoded.season));
+          qs.set("episode", String(decoded.episode));
+        }
+        const url = `${this.config.skipIntroBaseUrl}/v2/media?${qs.toString()}`;
+        try {
+          const res = await fetch(url, {
+            headers: { accept: "application/json", "user-agent": this.config.userAgent },
+            signal: AbortSignal.timeout(1800),
+          });
+          if (res.status === 404) {
+            this.segmentsBreaker.recordSuccess(breakerKey);
+            return [];
+          }
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          this.segmentsBreaker.recordSuccess(breakerKey);
+
+          const typeMap = [
+            ["intro", "Intro"],
+            ["recap", "Recap"],
+            ["credits", "Outro"],
+            ["outro", "Outro"],
+            ["preview", "Preview"],
+          ];
+
+          const segments = [];
+          for (const [srcKey, jfType] of typeMap) {
+            const rawArr = Array.isArray(data?.[srcKey])
+              ? data[srcKey]
+              : data?.[srcKey] && typeof data[srcKey] === "object"
+                ? [data[srcKey]]
+                : [];
+
+            rawArr.forEach((seg, idx) => {
+              if (!seg || typeof seg !== "object") return;
+              const startMs =
+                seg.start_ms === null || seg.start_ms === undefined
+                  ? 0
+                  : Number(seg.start_ms);
+              if (!Number.isFinite(startMs) || startMs < 0) return;
+
+              const startTicks = Math.round(startMs * 10_000);
+              let endTicks = 0;
+              if (seg.end_ms === null || seg.end_ms === undefined) {
+                endTicks =
+                  runtimeTicks > startTicks
+                    ? runtimeTicks
+                    : startTicks + 300_000_000; // +30s safe fallback when credits end is open
+              } else {
+                const endMs = Number(seg.end_ms);
+                if (!Number.isFinite(endMs)) return;
+                endTicks = Math.round(endMs * 10_000);
+              }
+
+              if (endTicks <= startTicks) return;
+
+              const segId = crypto
+                .createHash("sha256")
+                .update(`seg|${decoded.id}|${jfType}|${idx}|${startTicks}|${endTicks}`)
+                .digest("hex")
+                .slice(0, 32);
+
+              segments.push({
+                Id: segId,
+                ItemId: decoded.id,
+                Type: jfType,
+                StartTicks: startTicks,
+                EndTicks: endTicks,
+              });
+            });
+          }
+
+          segments.sort((a, b) => a.StartTicks - b.StartTicks);
+          return segments;
+        } catch (err) {
+          this.segmentsBreaker.recordFailure(breakerKey, err.message);
+          this.logger.warn?.(`[jellyfin] Skip Intro lookup failed (${decoded.stremioId}): ${err.message}`);
+          return [];
+        }
+      },
+      // Cache genuine hits and genuine 404 empty lists only when circuit breaker stayed healthy
+      { shouldCache: () => this.segmentsBreaker.canRequest(breakerKey) }
+    );
+  }
+
+  setFavorite(itemId, isFavorite) {
+    const prev = this.watchState.get(itemId) || {};
+    const next = { ...prev, isFavorite: Boolean(isFavorite) };
+    this.watchState.set(itemId, next);
+    this._scheduleSave();
+    return this.getUserData(itemId);
+  }
+
+  getResumableItemIds(limit = 12) {
+    return [...this.watchState.entries()]
+      .filter(([, v]) => !v.played && v.positionTicks > 0)
+      .sort((a, b) =>
+        String(b[1].lastPlayedDate || "").localeCompare(String(a[1].lastPlayedDate || ""))
+      )
+      .slice(0, limit)
+      .map(([id]) => id);
+  }
+
+  getFavoriteItemIds(limit = 50) {
+    return [...this.watchState.entries()]
+      .filter(([, v]) => Boolean(v.isFavorite))
+      .sort((a, b) =>
+        String(b[1].lastPlayedDate || "").localeCompare(String(a[1].lastPlayedDate || ""))
+      )
+      .slice(0, limit)
+      .map(([id]) => id);
+  }
+
+  getPlayedItemIds(limit = 50) {
+    return [...this.watchState.entries()]
+      .filter(([, v]) => Boolean(v.played))
+      .sort((a, b) =>
+        String(b[1].lastPlayedDate || "").localeCompare(String(a[1].lastPlayedDate || ""))
+      )
+      .slice(0, limit)
+      .map(([id]) => id);
+  }
+
+  /**
+   * Returns latest watched episode progress per series (sorted most recent first)
+   * so `/Shows/NextUp` can compute the true next unwatched episode.
+   */
+  getLatestWatchedEpisodesBySeries(limit = 12) {
+    const byImdb = new Map();
+    for (const [id, row] of this.watchState.entries()) {
+      if (!row?.played) continue;
+      const dec = decodeJellyfinId(id);
+      if (!dec || dec.kind !== "episode") continue;
+      const prev = byImdb.get(dec.imdbId);
+      const isNewer =
+        !prev ||
+        dec.season > prev.season ||
+        (dec.season === prev.season && dec.episode > prev.episode);
+      if (isNewer) {
+        byImdb.set(dec.imdbId, {
+          imdbId: dec.imdbId,
+          season: dec.season,
+          episode: dec.episode,
+          lastPlayedDate: row.lastPlayedDate || "",
+        });
+      }
+    }
+    return [...byImdb.values()]
+      .sort((a, b) => String(b.lastPlayedDate).localeCompare(String(a.lastPlayedDate)))
+      .slice(0, limit);
+  }
+
+  /**
+   * Finds the next unwatched regular episode after `(afterSeason, afterEpisode)` for a series.
+   * Reused by both `/Shows/NextUp` and silent Next-Episode Pre-warm.
+   */
+  async findNextUnwatchedEpisode(imdbId, afterSeason, afterEpisode) {
+    const meta = await this.fetchMeta("series", imdbId);
+    const videos = (Array.isArray(meta?.videos) ? meta.videos : [])
+      .filter((v) => Number.isFinite(Number(v.season)) && Number(v.season) > 0)
+      .sort((a, b) => {
+        const sa = Number(a.season);
+        const sb = Number(b.season);
+        if (sa !== sb) return sa - sb;
+        return (Number(a.episode ?? a.number) || 0) - (Number(b.episode ?? b.number) || 0);
+      });
+
+    const nextVideo = videos.find((v) => {
+      const s = Number(v.season);
+      const e = Number(v.episode ?? v.number);
+      const isAfter = s > afterSeason || (s === afterSeason && e > afterEpisode);
+      if (!isAfter) return false;
+      const epId = encodeImdbItemId("episode", imdbId, s, e);
+      return epId && !this.getUserData(epId).Played;
+    });
+
+    if (!meta || !nextVideo) return null;
+    const season = Number(nextVideo.season);
+    const episode = Number(nextVideo.episode ?? nextVideo.number);
+    return {
+      meta,
+      video: nextVideo,
+      season,
+      episode,
+      episodeId: encodeImdbItemId("episode", imdbId, season, episode),
+    };
+  }
+
+  rememberImage(itemId, type, url) {
+    if (!itemId || !url) return;
+    this.imageMap.set(`${itemId}:${String(type).toLowerCase()}`, url);
+  }
+
+  getRememberedImage(itemId, type) {
+    return this.imageMap.get(`${itemId}:${String(type).toLowerCase()}`) || "";
+  }
+
+  async _fetchJson(url, timeoutMs = Math.max(this.config.upstreamTimeoutMs, 6500)) {
+    const res = await fetch(url, {
+      headers: {
+        accept: "application/json",
+        "user-agent": this.config.userAgent,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+    return res.json();
+  }
+
+  /**
+   * Discovers browse views, search catalogs, and meta support from `JELLYFIN_CATALOG_URL/manifest.json`.
+   * Falls back cleanly to Cinemeta defaults when using Cinemeta or if manifest fetch fails.
+   */
+  async getCatalogDescriptor() {
+    if (this.primaryBase === DEFAULT_FALLBACK_CATALOG) {
+      return buildDefaultCinemetaDescriptor(this.primaryBase);
+    }
+
+    return this.descriptorCache.getOrLoad(this.primaryBase, async () => {
+      try {
+        const manifest = await this._fetchJson(`${this.primaryBase}/manifest.json`, 6000);
+        const rawCatalogs = Array.isArray(manifest?.catalogs) ? manifest.catalogs : [];
+        const relevant = rawCatalogs.filter(
+          (c) => c && (c.type === "movie" || c.type === "series") && c.id
+        );
+
+        const searchCatalogs = { movie: null, series: null };
+        const browseCandidates = [];
+
+        for (const cat of relevant) {
+          if (supportsSearchExtra(cat) && !searchCatalogs[cat.type]) {
+            searchCatalogs[cat.type] = {
+              catalogId: String(cat.id),
+              sourceUrl: this.primaryBase,
+            };
+          }
+          if (!isSearchRequiredCatalog(cat)) {
+            browseCandidates.push(cat);
+          }
+        }
+
+        // Detect duplicate names across movie & series (e.g. "Trending This Week" in both)
+        const nameCounts = new Map();
+        for (const cat of browseCandidates) {
+          const baseName = String(cat.name || cat.id).trim();
+          nameCounts.set(baseName.toLowerCase(), (nameCounts.get(baseName.toLowerCase()) || 0) + 1);
+        }
+
+        // Preserve stable IDs: first movie browse catalog -> LIB_MOVIES_ID (1),
+        // first series browse catalog -> LIB_SERIES_ID (2), remaining -> 3..N
+        const firstMovieIdx = browseCandidates.findIndex((c) => c.type === "movie");
+        const firstSeriesIdx = browseCandidates.findIndex((c) => c.type === "series");
+
+        const views = [];
+        let nextExtraIdx = 3;
+
+        const formatViewName = (cat) => {
+          const rawName = String(cat.name || cat.id).trim();
+          const typeSuffix = cat.type === "movie" ? "Movies" : "TV Shows";
+          if ((nameCounts.get(rawName.toLowerCase()) || 0) > 1) {
+            return `${rawName} (${typeSuffix})`;
+          }
+          return rawName;
+        };
+
+        browseCandidates.slice(0, this.maxViews).forEach((cat, idx) => {
+          let viewId;
+          if (idx === firstMovieIdx) viewId = LIB_MOVIES_ID;
+          else if (idx === firstSeriesIdx) viewId = LIB_SERIES_ID;
+          else {
+            viewId = encodeLibraryId(nextExtraIdx);
+            nextExtraIdx += 1;
+          }
+
+          const genreOptions = extractCatalogGenreOptions(cat);
+          for (const g of genreOptions) {
+            const gId = encodeGenreId(g);
+            if (gId && !this.manifestGenres.has(gId)) this.manifestGenres.set(gId, g);
+          }
+
+          views.push({
+            id: viewId,
+            name: formatViewName(cat),
+            type: cat.type,
+            collectionType: cat.type === "movie" ? "movies" : "tvshows",
+            catalogId: String(cat.id),
+            sourceUrl: this.primaryBase,
+            pageSize: Number(cat.pageSize) > 0 ? Number(cat.pageSize) : 20,
+            genreOptions,
+          });
+        });
+
+        // If primary addon had no browseable movie/series catalogs at all, fall back to Cinemeta views
+        if (views.length === 0) {
+          return buildDefaultCinemetaDescriptor(this.fallbackBase);
+        }
+
+        return {
+          baseUrl: this.primaryBase,
+          hasMeta: hasResource(manifest, "meta"),
+          views,
+          searchCatalogs: {
+            movie: searchCatalogs.movie || { catalogId: "top", sourceUrl: this.fallbackBase },
+            series: searchCatalogs.series || { catalogId: "top", sourceUrl: this.fallbackBase },
+          },
+        };
+      } catch (err) {
+        this.logger.warn?.(
+          `[jellyfin] primary catalog manifest failed (${this.primaryBase}), falling back to Cinemeta: ${err.message}`
+        );
+        return buildDefaultCinemetaDescriptor(this.fallbackBase);
+      }
+    });
+  }
+
+  async getLibraryViews() {
+    const desc = await this.getCatalogDescriptor();
+    return desc.views;
+  }
+
+  async getViewById(viewId) {
+    const views = await this.getLibraryViews();
+    return views.find((v) => v.id === viewId) || null;
+  }
+
+  async _fetchCatalogUrl(baseUrl, type, catalogId, { search = "", skip = 0, genre = "" } = {}) {
+    const extraParts = [];
+    if (search) extraParts.push(`search=${encodeURIComponent(search)}`);
+    if (genre) extraParts.push(`genre=${encodeURIComponent(genre)}`);
+    if (skip > 0 && !search) extraParts.push(`skip=${skip}`);
+
+    const suffix = extraParts.length ? `/${extraParts.join("&")}` : "";
+    const url = `${baseUrl}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}${suffix}.json`;
+
+    return this.catalogCache.getOrLoad(
+      url,
+      async () => {
+        try {
+          const data = await this._fetchJson(url);
+          return Array.isArray(data?.metas) ? data.metas : [];
+        } catch (err) {
+          this.logger.warn?.(`[jellyfin] catalog fetch failed (${url}): ${err.message}`);
+          return [];
+        }
+      },
+      {
+        shouldCache: (list) => Array.isArray(list) && list.length > 0,
+        staleTtlMs: search ? 0 : CATALOG_STALE_TTL_MS,
+      }
+    );
+  }
+
+  async fetchCatalogForView(view, { skip = 0, genre = "" } = {}) {
+    if (!view) return [];
+    const mappedGenre = genre
+      ? resolveGenreForCatalog(genre, view.type, view.genreOptions)
+      : "";
+    const metas = await this._fetchCatalogUrl(view.sourceUrl, view.type, view.catalogId, {
+      skip,
+      genre: mappedGenre,
+    });
+    if (metas.length > 0 || view.sourceUrl === this.fallbackBase || skip > 0) {
+      return metas;
+    }
+    // Safe fallback to Cinemeta if primary addon returned empty for page 1
+    const fbGenre = genre ? resolveGenreForCatalog(genre, view.type, []) : "";
+    return this._fetchCatalogUrl(this.fallbackBase, view.type, "top", { skip, genre: fbGenre });
+  }
+
+  /**
+   * Fetches an exact `[startIndex, startIndex + limit)` window aligned cleanly to the catalog's
+   * native `pageSize` (e.g. 20 for TMDB Discover+, 100 for Cinemeta) across up to 3 parallel pages,
+   * eliminating pagination gaps and reporting accurate end-of-catalog counts.
+   */
+  async fetchCatalogWindowForView(view, { startIndex = 0, limit = 30, genre = "" } = {}) {
+    if (!view) return { metas: [], totalEstimate: 0, reachedEnd: true };
+    const pageSize = Math.max(10, Number(view.pageSize) || 20);
+    const firstSkip = Math.floor(startIndex / pageSize) * pageSize;
+    const endTarget = startIndex + limit;
+
+    const skips = [];
+    for (let s = firstSkip; s < endTarget && skips.length < 3; s += pageSize) {
+      skips.push(s);
+    }
+
+    const pages = await Promise.all(
+      skips.map((skip) => this.fetchCatalogForView(view, { skip, genre }))
+    );
+
+    const seen = new Set();
+    const merged = [];
+    let reachedEnd = false;
+
+    for (const page of pages) {
+      if (!Array.isArray(page) || page.length < pageSize) {
+        reachedEnd = true;
+      }
+      for (const meta of Array.isArray(page) ? page : []) {
+        const key = String(meta?.imdb_id || meta?.imdbId || meta?.id || "");
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(meta);
+      }
+    }
+
+    const localOffset = Math.max(0, startIndex - firstSkip);
+    const windowMetas = merged.slice(localOffset, localOffset + limit);
+    const totalEstimate = reachedEnd
+      ? firstSkip + merged.length
+      : Math.max(startIndex + windowMetas.length + pageSize, firstSkip + merged.length);
+
+    return {
+      metas: windowMetas,
+      totalEstimate,
+      reachedEnd,
+    };
+  }
+
+  async fetchCatalog(type, { search = "", skip = 0, genre = "" } = {}) {
+    const desc = await this.getCatalogDescriptor();
+
+    if (search) {
+      const target = desc.searchCatalogs[type];
+      const primaryMetas = target
+        ? await this._fetchCatalogUrl(target.sourceUrl, type, target.catalogId, { search })
+        : [];
+      if (primaryMetas.length > 0 || target?.sourceUrl === this.fallbackBase) {
+        return primaryMetas;
+      }
+      return this._fetchCatalogUrl(this.fallbackBase, type, "top", { search });
+    }
+
+    // Prefer a broad view (Popular / Top Rated / Trending) that supports genre filtering
+    // when browsing globally by genre (avoids narrow theatrical lists like "Now Playing").
+    const typeViews = desc.views.filter((v) => v.type === type);
+    const preferredView =
+      (genre &&
+        (typeViews.find(
+          (v) =>
+            /popular|top rated|trending/i.test(v.name) &&
+            Array.isArray(v.genreOptions) &&
+            v.genreOptions.length > 0
+        ) ||
+          typeViews.find((v) => Array.isArray(v.genreOptions) && v.genreOptions.length > 0))) ||
+      typeViews[0];
+
+    if (preferredView) {
+      return this.fetchCatalogForView(preferredView, { skip, genre });
+    }
+    const fbGenre = genre ? resolveGenreForCatalog(genre, type, []) : "";
+    return this._fetchCatalogUrl(this.fallbackBase, type, "top", { skip, genre: fbGenre });
+  }
+
+  /**
+   * Fetches broad genre-matched recommendations for `/Items/:id/Similar` ("More Like This"),
+   * preferring broad catalogs (Popular / Top Rated / Trending) over small theatrical lists like Now Playing.
+   */
+  async fetchSimilarCandidates(type, genres = []) {
+    const desc = await this.getCatalogDescriptor();
+    const typeViews = desc.views.filter((v) => v.type === type);
+    const broadView =
+      typeViews.find(
+        (v) =>
+          /popular|top rated|trending/i.test(v.name) &&
+          Array.isArray(v.genreOptions) &&
+          v.genreOptions.length > 0
+      ) ||
+      typeViews.find((v) => /popular|top rated|trending/i.test(v.name)) ||
+      typeViews[0] ||
+      null;
+
+    const primaryGenre = Array.isArray(genres) && genres.length > 0 ? genres[0] : "";
+    let metas = [];
+    if (broadView) {
+      metas = await this.fetchCatalogForView(broadView, { genre: primaryGenre });
+      if (metas.length < 4 && primaryGenre) {
+        const extra = await this.fetchCatalogForView(broadView, {});
+        metas = [...metas, ...extra];
+      }
+    } else {
+      const fbGenre = primaryGenre ? resolveGenreForCatalog(primaryGenre, type, []) : "";
+      metas = await this._fetchCatalogUrl(this.fallbackBase, type, "top", { genre: fbGenre });
+    }
+    return metas;
+  }
+
+  /**
+   * Fetches item metadata preferring the primary Vietnamese/TMDB addon,
+   * automatically falling back to (or merging episode lists from) Cinemeta when needed.
+   */
+  async fetchMeta(type, imdbId) {
+    const key = `${this.primaryBase}|${type}|${imdbId}`;
+    return this.metaCache.getOrLoad(key, async () => {
+      const desc = await this.getCatalogDescriptor();
+      let primaryMeta = null;
+
+      if (desc.hasMeta && desc.baseUrl !== this.fallbackBase) {
+        try {
+          const url = `${desc.baseUrl}/meta/${encodeURIComponent(type)}/${encodeURIComponent(imdbId)}.json`;
+          const data = await this._fetchJson(url, 6000);
+          if (data?.meta && typeof data.meta === "object") {
+            primaryMeta = data.meta;
+          }
+        } catch (err) {
+          this.logger.warn?.(
+            `[jellyfin] primary meta failed (${type}/${imdbId}), using Cinemeta fallback: ${err.message}`
+          );
+        }
+      }
+
+      // If primary returned complete metadata (and for series, includes episode videos), return it
+      const hasVideos =
+        type !== "series" ||
+        (Array.isArray(primaryMeta?.videos) && primaryMeta.videos.length > 0);
+      if (primaryMeta && hasVideos) {
+        return primaryMeta;
+      }
+
+      // Fallback to Cinemeta (and merge Cinemeta episodes into Vietnamese primaryMeta if available)
+      try {
+        const fbUrl = `${this.fallbackBase}/meta/${encodeURIComponent(type)}/${encodeURIComponent(imdbId)}.json`;
+        const fbData = await this._fetchJson(fbUrl, 6000);
+        const fbMeta = fbData?.meta || null;
+        if (primaryMeta && fbMeta) {
+          return {
+            ...fbMeta,
+            ...primaryMeta,
+            videos:
+              Array.isArray(primaryMeta.videos) && primaryMeta.videos.length > 0
+                ? primaryMeta.videos
+                : fbMeta.videos || [],
+          };
+        }
+        return primaryMeta || fbMeta;
+      } catch (err) {
+        this.logger.warn?.(`[jellyfin] fallback meta failed (${type}/${imdbId}): ${err.message}`);
+        return primaryMeta;
+      }
+    }, { shouldCache: (val) => Boolean(val), staleTtlMs: META_STALE_TTL_MS });
+  }
+}

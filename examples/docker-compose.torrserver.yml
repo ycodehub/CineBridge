@@ -1,0 +1,58 @@
+# ==============================================================================
+# CineBridge + TorrServer MatriX Stack (Go-based lightweight P2P backend)
+#
+# Benefits of TorrServer:
+# - ~25MB RAM, built-in Web UI (port 8090) for live peer/speed monitoring
+# - Fine-grained RAM preload buffer control
+# ==============================================================================
+
+services:
+  torrserver:
+    image: ghcr.io/yourok/torrserver:latest
+    container_name: torrserver
+    restart: unless-stopped
+    environment:
+      - TS_PORT=8090
+      - TS_DONTKILL=1
+      - TS_HTTPAUTH=0
+      - TS_CONF_PATH=/opt/ts/config
+    volumes:
+      - torrserver_config:/opt/ts/config
+    # Optional: expose TorrServer Web UI on localhost only
+    # ports:
+    #   - "127.0.0.1:8090:8090"
+    networks:
+      - cinebridge-net
+
+  cinebridge:
+    image: ghcr.io/ycodehub/cinebridge:latest
+    container_name: cinebridge
+    restart: unless-stopped
+    depends_on:
+      - torrserver
+    environment:
+      - HOST=0.0.0.0
+      - PORT=7000
+      - SECRET_TOKEN=change-me-to-a-long-random-48-char-token
+      - ADDON_PUBLIC_URL=https://cinebridge.yourdomain.com
+      - STREAM_BACKEND=torrserver
+      - STREAM_MODE=proxy
+      - TORRSERVER_URL=http://torrserver:8090
+      - PREFERRED_SUB_LANGS=eng
+      - ENABLE_JELLYFIN_API=true
+      - JELLYFIN_USERNAME=admin
+      - DATA_DIR=/data
+    ports:
+      - "127.0.0.1:7000:7000"
+    volumes:
+      - cinebridge_data:/data
+    networks:
+      - cinebridge-net
+
+networks:
+  cinebridge-net:
+    driver: bridge
+
+volumes:
+  torrserver_config:
+  cinebridge_data:

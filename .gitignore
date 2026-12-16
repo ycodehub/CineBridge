@@ -1,0 +1,17 @@
+# Secrets & local environment config (NEVER commit real tokens!)
+.env
+.env.*
+!.env.example
+
+# Dependencies & caches
+node_modules/
+npm-debug.log*
+*.log
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+@eaDir/
+.vscode/
+.idea/

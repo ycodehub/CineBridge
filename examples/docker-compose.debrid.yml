@@ -1,0 +1,36 @@
+# ==============================================================================
+# CineBridge — Single-Container Debrid Mode (Zero Torrent Engine!)
+#
+# Ideal if you use Real-Debrid, TorBox, AllDebrid, or Premiumize via a
+# configured Torrentio / Comet / MediaFusion / AIOStreams manifest URL.
+# Connect Swiftfin / Streamyfin / Infuse to `https://<domain>/jf` for instant
+# Direct Play + real-time bilingual subtitles + Skip Intro!
+# ==============================================================================
+
+services:
+  cinebridge:
+    image: ghcr.io/ycodehub/cinebridge:latest
+    container_name: cinebridge
+    restart: unless-stopped
+    environment:
+      - HOST=0.0.0.0
+      - PORT=7000
+      - SECRET_TOKEN=change-me-to-a-long-random-48-char-token
+      - ADDON_PUBLIC_URL=https://cinebridge.yourdomain.com
+      - STREAM_BACKEND=debrid
+      # Use "direct" for 307 redirect straight to Debrid CDN (0 server bandwidth),
+      # or "proxy" to tunnel traffic cleanly through your server.
+      - STREAM_MODE=direct
+      # Paste your Debrid-configured Stremio addon manifest URL(s) (comma-separated):
+      - TORRENT_ADDONS=https://torrentio.strem.fun/realdebrid=YOUR_KEY/manifest.json
+      - PREFERRED_SUB_LANGS=eng
+      - ENABLE_JELLYFIN_API=true
+      - JELLYFIN_USERNAME=admin
+      - DATA_DIR=/data
+    ports:
+      - "127.0.0.1:7000:7000"
+    volumes:
+      - cinebridge_data:/data
+
+volumes:
+  cinebridge_data:
