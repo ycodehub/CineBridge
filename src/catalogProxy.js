@@ -13,11 +13,25 @@ export class CatalogProxy {
     this.manifestCache = new SingleFlightCache(3600000, 10);
   }
 
+  getBaseUrl() {
+    return (
+      this.config.catalogProxyUrl ||
+      this.config.jellyfinCatalogUrl ||
+      "https://v3-cinemeta.strem.io"
+    ).replace(/\/+$/, "");
+  }
+
+  clearCache() {
+    this.manifestCache.store.clear();
+  }
+
   async getUpstreamCatalogs() {
     if (!this.config.enableCatalogProxy) return [];
-    return this.manifestCache.getOrLoad(this.config.catalogProxyUrl, async () => {
+    const baseUrl = this.getBaseUrl();
+    if (!baseUrl) return [];
+    return this.manifestCache.getOrLoad(baseUrl, async () => {
       try {
-        const res = await fetch(`${this.config.catalogProxyUrl}/manifest.json`, {
+        const res = await fetch(`${baseUrl}/manifest.json`, {
           headers: {
             accept: "application/json",
             "user-agent": this.config.userAgent,
@@ -35,7 +49,8 @@ export class CatalogProxy {
   }
 
   async forwardResource(resourcePath) {
-    const targetUrl = `${this.config.catalogProxyUrl}${resourcePath}`;
+    const baseUrl = this.getBaseUrl();
+    const targetUrl = `${baseUrl}${resourcePath}`;
     const res = await fetch(targetUrl, {
       headers: {
         accept: "application/json",

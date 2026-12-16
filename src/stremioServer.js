@@ -412,6 +412,155 @@ export class StremioServerClient {
     });
   }
 
+  clearCaches() {
+    this.fileIdxCache.store.clear();
+  }
+
+  /**
+   * Detailed backend connectivity test supporting either the active live config
+   * or an unsaved candidate override from `/configure`.
+   */
+  async testBackend(override = null) {
+    const cfg = override && typeof override === "object" ? { ...this.config, ...override } : this.config;
+    const backend = cfg.streamBackend || "stremio";
+    const startedAt = Date.now();
+
+    if (backend === "debrid") {
+      const addons = Array.isArray(cfg.torrentAddons) ? cfg.torrentAddons : [];
+      if (addons.length === 0) {
+        return {
+          type: "debrid",
+          reachable: false,
+          status: 0,
+          latencyMs: 0,
+          detail: "",
+          error: "No Debrid addon URL configured",
+        };
+      }
+      const firstBase = String(addons[0]).replace(/\/+$/, "");
+      try {
+        const res = await fetch(`${firstBase}/manifest.json`, {
+          headers: { accept: "application/json", "user-agent": cfg.userAgent || "CineBridge" },
+          signal: AbortSignal.timeout(4000),
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (!res.ok) {
+          return {
+            type: "debrid",
+            reachable: false,
+            status: res.status,
+            latencyMs,
+            detail: "",
+            error: `HTTP ${res.status}`,
+          };
+        }
+        const manifest = await res.json().catch(() => ({}));
+        return {
+          type: "debrid",
+          reachable: true,
+          status: res.status,
+          latencyMs,
+          detail: `${manifest?.name || "Debrid Addon"} (${addons.length} addon${addons.length > 1 ? "s" : ""})`,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          type: "debrid",
+          reachable: false,
+          status: 0,
+          latencyMs: Date.now() - startedAt,
+          detail: "",
+          error: err?.message || "Connection failed",
+        };
+      }
+    }
+
+    if (backend === "torrserver") {
+      const base = String(cfg.torrserverUrl || "http://torrserver:8090").replace(/\/+$/, "");
+      const headers = {};
+      if (cfg.torrserverAuthHeader) {
+        headers.authorization = cfg.torrserverAuthHeader;
+      } else if (cfg.torrserverUsername || cfg.torrserverPassword) {
+        headers.authorization = `Basic ${Buffer.from(
+          `${cfg.torrserverUsername || ""}:${cfg.torrserverPassword || ""}`,
+          "utf8"
+        ).toString("base64")}`;
+      }
+      try {
+        const res = await fetch(`${base}/echo`, {
+          headers,
+          signal: AbortSignal.timeout(3500),
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (!res.ok) {
+          return {
+            type: "torrserver",
+            reachable: false,
+            status: res.status,
+            latencyMs,
+            detail: "",
+            error: `HTTP ${res.status}`,
+          };
+        }
+        const txt = (await res.text().catch(() => "")).trim().slice(0, 64);
+        return {
+          type: "torrserver",
+          reachable: true,
+          status: res.status,
+          latencyMs,
+          detail: txt || "TorrServer",
+          error: null,
+        };
+      } catch (err) {
+        return {
+          type: "torrserver",
+          reachable: false,
+          status: 0,
+          latencyMs: Date.now() - startedAt,
+          detail: "",
+          error: err?.message || "Connection failed",
+        };
+      }
+    }
+
+    // Default: Stremio Server (`GET /stats.json`)
+    const base = String(cfg.stremioInternalUrl || "http://stremio-server:11470").replace(/\/+$/, "");
+    try {
+      const res = await fetch(`${base}/stats.json`, {
+        signal: AbortSignal.timeout(3500),
+      });
+      const latencyMs = Date.now() - startedAt;
+      if (!res.ok) {
+        return {
+          type: "stremio",
+          reachable: false,
+          status: res.status,
+          latencyMs,
+          detail: "",
+          error: `HTTP ${res.status}`,
+        };
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        type: "stremio",
+        reachable: true,
+        status: res.status,
+        latencyMs,
+        detail: data?.serverVersion ? `EngineFS ${data.serverVersion}` : "Stremio Server",
+        error: null,
+      };
+    } catch (err) {
+      return {
+        type: "stremio",
+        reachable: false,
+        status: 0,
+        latencyMs: Date.now() - startedAt,
+        detail: "",
+        error: err?.message || "Connection failed",
+      };
+    }
+  }
+
   /**
    * Lightweight health check against the configured backend.
    */

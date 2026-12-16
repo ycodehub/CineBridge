@@ -1140,4 +1140,247 @@ describe("CineBridge end-to-end", () => {
       await closeServer(mockEsSub);
     }
   });
+
+  it("supports Zero-Restart Control Hub: live backend/catalog switch, connection testing, validation, persistence & smart diagnostics", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cinebridge-live-hub-"));
+
+    // Mock Catalog A (English) and Catalog B (Vietnamese)
+    const mockCatalogA = http.createServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "mock.catalog.en",
+            name: "English Catalog",
+            catalogs: [{ type: "movie", id: "en-top", name: "English Movies" }],
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const mockCatalogB = http.createServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "mock.catalog.vi",
+            name: "TMDB Vietnamese",
+            catalogs: [
+              { type: "movie", id: "vi-popular", name: "Phim Lẻ Thịnh Hành" },
+              { type: "series", id: "vi-series", name: "Phim Bộ Hay" },
+            ],
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const mockTorrLive = http.createServer((req, res) => {
+      if (req.url === "/echo") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("MatriX.140");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const catAUrl = await listenOnEphemeralPort(mockCatalogA);
+    const catBUrl = await listenOnEphemeralPort(mockCatalogB);
+    const torrLiveUrl = await listenOnEphemeralPort(mockTorrLive);
+
+    const cfg1 = loadConfig({
+      SECRET_TOKEN: SECRET,
+      STREAM_BACKEND: "stremio",
+      STREAM_MODE: "proxy",
+      STREMIO_INTERNAL_URL: stremioUrl,
+      TORRENT_ADDONS: torrentAddonUrl,
+      SUBTITLE_ADDONS: subtitleAddonUrl,
+      PREFERRED_SUB_LANGS: "eng",
+      BILINGUAL_MODE: "l2-l1",
+      ENABLE_JELLYFIN_API: "true",
+      JELLYFIN_CATALOG_URL: catAUrl,
+      JELLYFIN_FALLBACK_CATALOG_URL: catAUrl,
+      DATA_DIR: tmpDir,
+      ENABLE_OPENSUBTITLES_DIRECT: "false",
+      ENABLE_SKIP_INTRO: "false",
+      LOG_LEVEL: "silent",
+    });
+
+    const bridge1 = createBridgeServer(cfg1);
+    const url1 = await listenOnEphemeralPort(bridge1);
+
+    try {
+      // 1. Live Diagnostics API checks backend, catalog, storage & warns about 1-lang bilingual
+      const diag1 = await (await fetch(`${url1}/${SECRET}/api/diagnostics`)).json();
+      assert.equal(diag1.ok, true);
+      assert.equal(diag1.status.backend.reachable, true);
+      assert.equal(diag1.status.catalog.name, "English Catalog");
+      assert.equal(diag1.status.storage.writable, true);
+      assert.ok(
+        diag1.issues.some((i) => i.id === "bilingual_single_lang"),
+        "Expected bilingual_single_lang warning when 1 language is selected"
+      );
+
+      // 2. Test unsaved TorrServer & unsaved Vietnamese Catalog BEFORE saving
+      const testTorr = await (
+        await fetch(`${url1}/${SECRET}/api/test-backend`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            target: "backend",
+            serverSettings: { streamBackend: "torrserver", torrserverUrl: torrLiveUrl },
+          }),
+        })
+      ).json();
+      assert.equal(testTorr.ok, true);
+      assert.equal(testTorr.result.detail, "MatriX.140");
+
+      const testCat = await (
+        await fetch(`${url1}/${SECRET}/api/test-backend`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target: "catalog", catalogUrl: `${catBUrl}/manifest.json` }),
+        })
+      ).json();
+      assert.equal(testCat.ok, true);
+      assert.equal(testCat.result.name, "TMDB Vietnamese");
+      assert.equal(testCat.result.catalogCount, 2);
+
+      // 3. Guardrail: invalid protocol or Direct mode without public URL returns HTTP 400
+      const badRes = await fetch(`${url1}/${SECRET}/api/save-defaults`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serverSettings: {
+            streamBackend: "torrserver",
+            streamMode: "direct",
+            torrserverUrl: "ftp://invalid.local",
+            torrserverPublicUrl: "",
+          },
+        }),
+      });
+      assert.equal(badRes.status, 400);
+      assert.equal(cfg1.streamBackend, "stremio"); // Live config untouched!
+
+      // Authenticate Swiftfin & warm Catalog A views before switching
+      const auth = await (
+        await fetch(`${url1}/jf/Users/AuthenticateByName`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ Username: "admin", Pw: SECRET }),
+        })
+      ).json();
+      const jfHeaders = { "X-Emby-Token": auth.AccessToken };
+      const viewsBefore = await (
+        await fetch(`${url1}/jf/Users/${auth.User.Id}/Views`, { headers: jfHeaders })
+      ).json();
+      assert.ok(viewsBefore.Items.some((v) => v.Name.includes("English Movies")));
+
+      // 4. Live-save switch to TorrServer + Vietnamese Catalog B + Catalog Proxy + Server Name (NO RESTART!)
+      const saveRes = await (
+        await fetch(`${url1}/${SECRET}/api/save-defaults`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            cfgSegment: "cfg:langs=vie,eng;bi=l2-l1;biStyle=gold",
+            serverSettings: {
+              streamBackend: "torrserver",
+              streamMode: "proxy",
+              torrserverUrl: torrLiveUrl,
+              torrserverUsername: "nasadmin",
+              torrserverPassword: "top-secret-password",
+              jellyfinCatalogUrl: `${catBUrl}/manifest.json`,
+              enableCatalogProxy: true,
+              jellyfinServerName: "My Home Cinema",
+              enableSkipIntro: true,
+            },
+          }),
+        })
+      ).json();
+
+      assert.equal(saveRes.ok, true);
+      assert.equal(saveRes.persistedToDisk, true);
+      assert.equal(saveRes.serverSettings.torrserverPassword, undefined); // Never echoed back!
+      assert.equal(saveRes.serverSettings.hasTorrserverPassword, true);
+
+      // Verify ZERO-RESTART live effect across /health, /jf, and /manifest.json!
+      const healthAfter = await (await fetch(`${url1}/health`)).json();
+      assert.equal(healthAfter.backend, "torrserver");
+      assert.equal(healthAfter.backendReachable, true);
+
+      const sysPublic = await (await fetch(`${url1}/jf/System/Info/Public`)).json();
+      assert.equal(sysPublic.ServerName, "My Home Cinema");
+
+      const viewsAfter = await (
+        await fetch(`${url1}/jf/Users/${auth.User.Id}/Views`, { headers: jfHeaders })
+      ).json();
+      assert.ok(
+        viewsAfter.Items.some((v) => v.Name.includes("Phim Lẻ Thịnh Hành")),
+        `Expected Vietnamese views immediately after live switch, got ${viewsAfter.Items.map((v) => v.Name)}`
+      );
+
+      const manifestAfter = await (await fetch(`${url1}/${SECRET}/manifest.json`)).json();
+      assert.ok(manifestAfter.resources.includes("catalog"));
+      assert.ok(manifestAfter.resources.includes("meta"));
+      assert.equal(manifestAfter.catalogs.length, 2);
+
+      // 5. Smart Diagnostics detects missing Debrid addon URL immediately
+      await fetch(`${url1}/${SECRET}/api/save-defaults`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serverSettings: { streamBackend: "debrid", torrentAddons: [] },
+        }),
+      });
+      const diagDebrid = await (await fetch(`${url1}/${SECRET}/api/diagnostics`)).json();
+      assert.equal(diagDebrid.ok, false);
+      assert.ok(
+        diagDebrid.issues.some((i) => i.id === "debrid_missing_addon" && i.level === "error")
+      );
+
+      // Restore TorrServer before simulating restart
+      await fetch(`${url1}/${SECRET}/api/save-defaults`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serverSettings: { streamBackend: "torrserver", torrserverUrl: torrLiveUrl },
+        }),
+      });
+
+      // 6. Simulate fresh container restart pointing at the same DATA_DIR -> all settings restored!
+      const cfg2 = loadConfig({
+        SECRET_TOKEN: SECRET,
+        STREAM_BACKEND: "stremio", // env still says stremio, persisted bridge-prefs.json wins!
+        STREMIO_INTERNAL_URL: stremioUrl,
+        JELLYFIN_CATALOG_URL: catAUrl,
+        DATA_DIR: tmpDir,
+        ENABLE_OPENSUBTITLES_DIRECT: "false",
+        LOG_LEVEL: "silent",
+      });
+      const bridge2 = createBridgeServer(cfg2);
+      const url2 = await listenOnEphemeralPort(bridge2);
+      try {
+        const health2 = await (await fetch(`${url2}/health`)).json();
+        assert.equal(health2.backend, "torrserver");
+        assert.equal(cfg2.jellyfinCatalogUrl, catBUrl);
+        assert.equal(cfg2.enableCatalogProxy, true);
+        assert.equal(cfg2.jellyfinServerName, "My Home Cinema");
+        assert.ok(cfg2.torrserverAuthHeader.startsWith("Basic "));
+      } finally {
+        await closeServer(bridge2);
+      }
+    } finally {
+      await closeServer(bridge1);
+      await closeServer(mockCatalogA);
+      await closeServer(mockCatalogB);
+      await closeServer(mockTorrLive);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -13,6 +13,11 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeAddonBaseUrl, normalizeBaseUrl } from "./config.js";
+
+export const DEFAULT_CINEMETA_URL = "https://v3-cinemeta.strem.io";
+export const VALID_STREAM_BACKENDS = ["stremio", "torrserver", "debrid"];
+export const VALID_STREAM_MODES = ["proxy", "direct"];
 
 export const BUILTIN_TORRENT_PROVIDERS = [
   {
@@ -142,6 +147,275 @@ export function applyRuntimeDefaults(config, prefs) {
   }
 }
 
+export function getServerSettings(config, { includeSecrets = false } = {}) {
+  const base = {
+    streamBackend: config.streamBackend || "stremio",
+    streamMode: config.streamMode || "proxy",
+    stremioInternalUrl: config.stremioInternalUrl || "http://stremio-server:11470",
+    stremioPublicUrl: config.stremioPublicUrl || "",
+    torrserverUrl: config.torrserverUrl || "http://torrserver:8090",
+    torrserverPublicUrl: config.torrserverPublicUrl || "",
+    torrserverUsername: config.torrserverUsername || "",
+    hasTorrserverPassword: Boolean(config.torrserverPassword || config.torrserverAuthHeader),
+    torrentAddons: Array.isArray(config.torrentAddons) ? [...config.torrentAddons] : [],
+    jellyfinCatalogUrl: config.jellyfinCatalogUrl || DEFAULT_CINEMETA_URL,
+    enableCatalogProxy: Boolean(config.enableCatalogProxy),
+    catalogProxyUrl: config.catalogProxyUrl || "",
+    enableSkipIntro: config.enableSkipIntro !== false,
+    jellyfinServerName: config.jellyfinServerName || "",
+    addonName: config.addonName || "CineBridge",
+  };
+  if (includeSecrets) {
+    base.torrserverPassword = config.torrserverPassword || "";
+  }
+  return base;
+}
+
+/**
+ * Validates and normalizes live-editable server settings submitted from `/configure`.
+ * Never mutates `config` until all fields pass strict protocol & format checks.
+ */
+export function validateAndNormalizeServerSettings(raw, config) {
+  const errors = [];
+  const current = getServerSettings(config, { includeSecrets: true });
+  if (!raw || typeof raw !== "object") {
+    return { ok: true, settings: current, errors: [] };
+  }
+
+  const next = { ...current };
+
+  if (raw.streamBackend !== undefined) {
+    const b = String(raw.streamBackend || "").trim().toLowerCase();
+    if (!VALID_STREAM_BACKENDS.includes(b)) {
+      errors.push(`Invalid STREAM_BACKEND: "${raw.streamBackend}"`);
+    } else {
+      next.streamBackend = b;
+    }
+  }
+
+  if (raw.streamMode !== undefined) {
+    const m = String(raw.streamMode || "").trim().toLowerCase();
+    if (!VALID_STREAM_MODES.includes(m)) {
+      errors.push(`Invalid STREAM_MODE: "${raw.streamMode}"`);
+    } else {
+      next.streamMode = m;
+    }
+  }
+
+  const parseOptionalBase = (val, fieldName, fallback = "") => {
+    const s = String(val ?? "").trim();
+    if (!s) return fallback;
+    try {
+      return normalizeBaseUrl(s, fieldName);
+    } catch {
+      errors.push(`Invalid URL for ${fieldName}: "${s}" (must start with http:// or https://)`);
+      return fallback;
+    }
+  };
+
+  if (raw.stremioInternalUrl !== undefined) {
+    next.stremioInternalUrl = parseOptionalBase(
+      raw.stremioInternalUrl,
+      "STREMIO_INTERNAL_URL",
+      "http://stremio-server:11470"
+    );
+  }
+  if (raw.stremioPublicUrl !== undefined) {
+    next.stremioPublicUrl = parseOptionalBase(raw.stremioPublicUrl, "STREMIO_PUBLIC_URL", "");
+  }
+  if (raw.torrserverUrl !== undefined) {
+    next.torrserverUrl = parseOptionalBase(
+      raw.torrserverUrl,
+      "TORRSERVER_URL",
+      "http://torrserver:8090"
+    );
+  }
+  if (raw.torrserverPublicUrl !== undefined) {
+    next.torrserverPublicUrl = parseOptionalBase(
+      raw.torrserverPublicUrl,
+      "TORRSERVER_PUBLIC_URL",
+      ""
+    );
+  }
+
+  if (raw.torrserverUsername !== undefined) {
+    next.torrserverUsername = String(raw.torrserverUsername ?? "").trim().slice(0, 128);
+  }
+  if (raw.clearTorrserverPassword === true) {
+    next.torrserverPassword = "";
+  } else if (typeof raw.torrserverPassword === "string" && raw.torrserverPassword.length > 0) {
+    next.torrserverPassword = raw.torrserverPassword.slice(0, 256);
+  }
+
+  if (raw.torrentAddons !== undefined) {
+    const rawList = Array.isArray(raw.torrentAddons)
+      ? raw.torrentAddons
+      : String(raw.torrentAddons || "")
+          .split(/[\r\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const normalized = [];
+    const seen = new Set();
+    for (const entry of rawList.slice(0, 20)) {
+      const s = String(entry || "").trim();
+      if (!s) continue;
+      try {
+        const u = normalizeAddonBaseUrl(s);
+        if (u && !seen.has(u)) {
+          seen.add(u);
+          normalized.push(u);
+        }
+      } catch {
+        errors.push(`Invalid addon URL in Custom/Debrid Addons: "${s}"`);
+      }
+    }
+    next.torrentAddons = normalized;
+  }
+
+  if (raw.jellyfinCatalogUrl !== undefined) {
+    const s = String(raw.jellyfinCatalogUrl ?? "").trim();
+    if (!s) {
+      next.jellyfinCatalogUrl = DEFAULT_CINEMETA_URL;
+    } else {
+      try {
+        next.jellyfinCatalogUrl = normalizeAddonBaseUrl(s);
+      } catch {
+        errors.push(`Invalid Catalog Addon URL: "${s}"`);
+      }
+    }
+  }
+
+  if (raw.enableCatalogProxy !== undefined) {
+    next.enableCatalogProxy = Boolean(raw.enableCatalogProxy);
+  }
+
+  if (raw.catalogProxyUrl !== undefined) {
+    const s = String(raw.catalogProxyUrl ?? "").trim();
+    if (!s) {
+      next.catalogProxyUrl = "";
+    } else {
+      try {
+        next.catalogProxyUrl = normalizeAddonBaseUrl(s);
+      } catch {
+        errors.push(`Invalid Catalog Proxy URL: "${s}"`);
+      }
+    }
+  }
+
+  if (raw.enableSkipIntro !== undefined) {
+    next.enableSkipIntro = Boolean(raw.enableSkipIntro);
+  }
+
+  if (raw.jellyfinServerName !== undefined) {
+    next.jellyfinServerName = String(raw.jellyfinServerName ?? "").trim().slice(0, 48);
+  }
+
+  if (raw.addonName !== undefined) {
+    const name = String(raw.addonName ?? "").trim().slice(0, 48);
+    if (name) next.addonName = name;
+  }
+
+  // Cross-field validation: direct mode on P2P backends requires a public URL
+  if (
+    next.streamMode === "direct" &&
+    next.streamBackend === "stremio" &&
+    !next.stremioPublicUrl
+  ) {
+    errors.push(
+      "STREMIO_PUBLIC_URL is required when Delivery Mode is Direct with Stremio Server (or switch Delivery Mode to Proxy)."
+    );
+  }
+  if (
+    next.streamMode === "direct" &&
+    next.streamBackend === "torrserver" &&
+    !next.torrserverPublicUrl
+  ) {
+    errors.push(
+      "TORRSERVER_PUBLIC_URL is required when Delivery Mode is Direct with TorrServer (or switch Delivery Mode to Proxy)."
+    );
+  }
+
+  next.hasTorrserverPassword = Boolean(next.torrserverPassword);
+  return { ok: errors.length === 0, settings: next, errors };
+}
+
+/**
+ * Applies validated live server settings directly onto `config` without restarting.
+ */
+export function applyServerSettings(config, settings) {
+  if (!config || !settings || typeof settings !== "object") {
+    return { backendChanged: false, catalogChanged: false, addonsChanged: false };
+  }
+
+  const prevBackend = `${config.streamBackend}|${config.streamMode}|${config.stremioInternalUrl}|${config.torrserverUrl}|${config.torrserverAuthHeader}`;
+  const prevCatalog = `${config.jellyfinCatalogUrl}|${config.enableCatalogProxy}|${config.catalogProxyUrl}`;
+  const prevAddons = JSON.stringify(config.torrentAddons || []);
+
+  if (VALID_STREAM_BACKENDS.includes(settings.streamBackend)) {
+    config.streamBackend = settings.streamBackend;
+  }
+  if (VALID_STREAM_MODES.includes(settings.streamMode)) {
+    config.streamMode = settings.streamMode;
+  }
+  if (typeof settings.stremioInternalUrl === "string" && settings.stremioInternalUrl) {
+    config.stremioInternalUrl = settings.stremioInternalUrl;
+  }
+  if (typeof settings.stremioPublicUrl === "string") {
+    config.stremioPublicUrl = settings.stremioPublicUrl;
+  }
+  if (typeof settings.torrserverUrl === "string" && settings.torrserverUrl) {
+    config.torrserverUrl = settings.torrserverUrl;
+  }
+  if (typeof settings.torrserverPublicUrl === "string") {
+    config.torrserverPublicUrl = settings.torrserverPublicUrl;
+  }
+  if (typeof settings.torrserverUsername === "string") {
+    config.torrserverUsername = settings.torrserverUsername;
+  }
+  if (typeof settings.torrserverPassword === "string") {
+    config.torrserverPassword = settings.torrserverPassword;
+  }
+  config.torrserverAuthHeader =
+    config.torrserverUsername || config.torrserverPassword
+      ? `Basic ${Buffer.from(
+          `${config.torrserverUsername || ""}:${config.torrserverPassword || ""}`,
+          "utf8"
+        ).toString("base64")}`
+      : "";
+
+  if (Array.isArray(settings.torrentAddons)) {
+    config.torrentAddons = [...settings.torrentAddons];
+  }
+  if (typeof settings.jellyfinCatalogUrl === "string" && settings.jellyfinCatalogUrl) {
+    config.jellyfinCatalogUrl = settings.jellyfinCatalogUrl;
+  }
+  if (typeof settings.enableCatalogProxy === "boolean") {
+    config.enableCatalogProxy = settings.enableCatalogProxy;
+  }
+  if (typeof settings.catalogProxyUrl === "string") {
+    config.catalogProxyUrl = settings.catalogProxyUrl;
+  }
+  if (typeof settings.enableSkipIntro === "boolean") {
+    config.enableSkipIntro = settings.enableSkipIntro;
+  }
+  if (typeof settings.jellyfinServerName === "string") {
+    config.jellyfinServerName = settings.jellyfinServerName;
+  }
+  if (typeof settings.addonName === "string" && settings.addonName) {
+    config.addonName = settings.addonName;
+  }
+
+  const nextBackend = `${config.streamBackend}|${config.streamMode}|${config.stremioInternalUrl}|${config.torrserverUrl}|${config.torrserverAuthHeader}`;
+  const nextCatalog = `${config.jellyfinCatalogUrl}|${config.enableCatalogProxy}|${config.catalogProxyUrl}`;
+  const nextAddons = JSON.stringify(config.torrentAddons || []);
+
+  return {
+    backendChanged: prevBackend !== nextBackend,
+    catalogChanged: prevCatalog !== nextCatalog,
+    addonsChanged: prevAddons !== nextAddons,
+  };
+}
+
 export function loadPersistedDefaults(config, logger = console) {
   if (!config?.jellyfinDataDir) return false;
   const filePath = path.join(config.jellyfinDataDir, "bridge-prefs.json");
@@ -149,6 +423,16 @@ export function loadPersistedDefaults(config, logger = console) {
     if (!fs.existsSync(filePath)) return false;
     const saved = JSON.parse(fs.readFileSync(filePath, "utf8"));
     if (saved && typeof saved === "object") {
+      if (saved.serverSettings && typeof saved.serverSettings === "object") {
+        const checked = validateAndNormalizeServerSettings(saved.serverSettings, config);
+        if (checked.ok) {
+          applyServerSettings(config, checked.settings);
+        } else {
+          logger?.warn?.(
+            `[config] ignored invalid persisted serverSettings: ${checked.errors.join("; ")}`
+          );
+        }
+      }
       if (typeof saved.cfgSegment === "string" && saved.cfgSegment.startsWith("cfg:")) {
         const { prefs } = parseConfigSegment(saved.cfgSegment, config);
         applyRuntimeDefaults(config, prefs);
@@ -163,23 +447,35 @@ export function loadPersistedDefaults(config, logger = console) {
   return false;
 }
 
-export function savePersistedDefaults(config, prefs, cfgSegment = "", logger = console) {
+export function savePersistedDefaults(
+  config,
+  prefs,
+  cfgSegment = "",
+  logger = console,
+  serverSettings = null
+) {
+  let changeFlags = { backendChanged: false, catalogChanged: false, addonsChanged: false };
+  if (serverSettings && typeof serverSettings === "object") {
+    changeFlags = applyServerSettings(config, serverSettings);
+  }
   applyRuntimeDefaults(config, prefs);
   if (!config?.jellyfinDataDir) {
-    return { persistedToDisk: false };
+    return { persistedToDisk: false, changeFlags };
   }
   const filePath = path.join(config.jellyfinDataDir, "bridge-prefs.json");
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify({ ...prefs, cfgSegment, updatedAt: new Date().toISOString() }, null, 2),
-      "utf8"
-    );
-    return { persistedToDisk: true, filePath };
+    const payload = {
+      ...prefs,
+      cfgSegment,
+      serverSettings: getServerSettings(config, { includeSecrets: true }),
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
+    return { persistedToDisk: true, filePath, changeFlags };
   } catch (err) {
     logger?.warn?.(`[config] could not persist defaults to disk: ${err.message}`);
-    return { persistedToDisk: false, error: err.message };
+    return { persistedToDisk: false, error: err.message, changeFlags };
   }
 }
 
@@ -353,9 +649,15 @@ export function resolveActiveTorrentAddons(prefs, config) {
     urls.push(u);
   };
 
-  // If the user explicitly set custom TORRENT_ADDONS in env that aren't built-ins, include them
+  // If the user explicitly set custom TORRENT_ADDONS in env/UI that aren't built-ins, include them
   const builtinUrlSet = new Set(BUILTIN_TORRENT_PROVIDERS.map((p) => p.url));
   const customEnvUrls = (config.torrentAddons || []).filter((u) => !builtinUrlSet.has(u));
+
+  // In Debrid mode, query configured Debrid addons directly instead of public P2P scrapers
+  if (config.streamBackend === "debrid" && customEnvUrls.length > 0) {
+    for (const u of customEnvUrls) pushUrl(u);
+    return urls;
+  }
 
   const selectedIds = Array.isArray(prefs?.sources) ? prefs.sources : [];
 

@@ -37,7 +37,9 @@ Running a full media stack (Jellyfin + Radarr + Sonarr + Prowlarr + Rclone) just
   - HD cast & director portraits, character roles, YouTube trailers, per-season posters, landscape thumbs, and genre-matched *More Like This*
   - Native **Skip Intro / Recap / Credits** via TheIntroDB v2 (zero API key, 24h cached, 1.8s timeout)
   - True **Continue Watching**, **Next Up**, unplayed episode badges, cascading *Mark Season/Series Played*, silent **Next-Episode Pre-warm**, and **LRU + Stale-While-Revalidate** caching
-- **Live Bilingual Web UI (`/<SECRET_TOKEN>/configure`, EN / VI)**: Tweak resolution/size/codec/seeder filters, scrapers, and subtitle styles from Safari and click **Save as Server Defaults** — Swiftfin & Reelo adopt changes immediately without re-adding the server.
+- **Zero-Restart Control Hub & Smart Setup Diagnostics (`/<SECRET_TOKEN>/configure`, EN / VI)**:
+  - Live status pills & actionable setup warnings (flags unreachable backend, missing Debrid URL, `/data` permission errors, single-language bilingual mismatch, weak token, or HTTP-only public URL with 1-click jump-to-fix).
+  - Switch **Streaming Backend** (`stremio` / `torrserver` / `debrid`), paste **Debrid Addon URLs**, swap **Catalog Source** (English Cinemeta ↔ Vietnamese/Localized TMDB Discover+), toggle **Skip Intro** & **Single-URL Catalog Proxy**, and tune filters/subtitles — all tested live and saved to `/data/bridge-prefs.json` with **zero container restart**.
 
 ---
 

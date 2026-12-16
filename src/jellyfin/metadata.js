@@ -266,10 +266,6 @@ export class JellyfinMetadataStore {
   constructor(config, logger = console) {
     this.config = config;
     this.logger = logger;
-    this.primaryBase = (config.jellyfinCatalogUrl || DEFAULT_FALLBACK_CATALOG).replace(/\/+$/, "");
-    this.fallbackBase = (
-      config.jellyfinFallbackCatalogUrl || DEFAULT_FALLBACK_CATALOG
-    ).replace(/\/+$/, "");
     this.maxViews = config.jellyfinMaxViews || 10;
 
     this.descriptorCache = new SingleFlightCache(3_600_000, 10); // 1h manifest cache
@@ -296,6 +292,23 @@ export class JellyfinMetadataStore {
     this._settingsSaveTimer = null;
     this._loadWatchState();
     this._loadUserSettings();
+  }
+
+  get primaryBase() {
+    return (this.config.jellyfinCatalogUrl || DEFAULT_FALLBACK_CATALOG).replace(/\/+$/, "");
+  }
+
+  get fallbackBase() {
+    return (this.config.jellyfinFallbackCatalogUrl || DEFAULT_FALLBACK_CATALOG).replace(/\/+$/, "");
+  }
+
+  clearCatalogCaches() {
+    this.descriptorCache.store.clear();
+    this.catalogCache.store.clear();
+    this.metaCache.store.clear();
+    this.imageMap.store.clear();
+    this.knownGenres.clear();
+    this.manifestGenres.clear();
   }
 
   _loadWatchState() {

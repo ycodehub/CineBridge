@@ -27,7 +27,9 @@
   - Tự phát hiện kệ phim, tìm kiếm và thông tin Tiếng Việt từ kho phim bất kỳ (ví dụ **TMDB Discover+**, TMDB Addon, Cinemeta).
   - Đủ ảnh chân dung HD & tên vai diễn của Diễn viên/Đạo diễn, nút Trailer YouTube, poster riêng theo từng Mùa, ảnh bìa ngang (`Thumb`), mục *Phim liên quan*, nút **Skip Intro / Credits** (TheIntroDB v2).
   - Đủ *Xem tiếp (Continue Watching)*, *Next Up*, đếm số tập chưa xem, đánh dấu đã xem cả Mùa/Bộ, **Pre-warm tập tiếp theo** khi xem qua 80%, và **Cache LRU + Stale-While-Revalidate** mở Trang chủ tức thì.
-- **Trang cấu hình Web song ngữ EN / VI (`/<SECRET_TOKEN>/configure`):** Chỉnh bộ lọc, sắp xếp, kiểu phụ đề song ngữ ngay trên Safari iPhone rồi bấm **💾 Lưu làm mặc định** để Swiftfin (`/jf`) và Reelo áp dụng ngay không cần gắn lại Server.
+- **Bảng điều khiển Zero-Restart & Cảnh báo chẩn đoán thông minh (`/<SECRET_TOKEN>/configure`, EN / VI):**
+  - Thanh trạng thái sống (Backend / Kho phim / Ổ đĩa `/data`) và bảng tự động nhắc lỗi cấu hình (mất kết nối backend, thiếu link Debrid, lỗi quyền ghi `/data`, chọn 1 ngôn ngữ khi bật song ngữ, thiếu HTTPS...) kèm nút nhảy thẳng tới mục cần sửa.
+  - Chuyển đổi **Backend** (`stremio` / `torrserver` / `debrid`), dán **link Debrid Addon**, đổi **Kho phim Anh ↔ Việt (TMDB Discover+)**, bật/tắt **Skip Intro** & **Catalog Proxy**, chỉnh bộ lọc và phụ đề song ngữ — bấm **Lưu cấu hình** là áp dụng ngay cho Swiftfin (`/jf`) và Reelo **không cần khởi động lại Docker**.
 
 ---
 

@@ -6,7 +6,7 @@
 import fs from "node:fs";
 
 export const APP_NAME = "CineBridge";
-export const APP_VERSION = "1.0.0";
+export const APP_VERSION = "1.1.0";
 
 function parseList(raw, fallback = []) {
   if (!raw || typeof raw !== "string") return fallback;
@@ -235,6 +235,8 @@ export function loadConfig(env = process.env) {
       stremioPublicUrl,
       torrserverUrl,
       torrserverPublicUrl,
+      torrserverUsername: torrUser,
+      torrserverPassword: torrPass,
       torrserverAuthHeader,
       addonPublicUrl,
 
@@ -284,8 +286,8 @@ export function loadConfig(env = process.env) {
       fileIdxCacheTtlMs: parseIntEnv("FILEIDX_CACHE_TTL_MS", 1800000, 0, 86400000),
       trackerCacheTtlMs: parseIntEnv("TRACKER_CACHE_TTL_MS", 21600000, 60000, 86400000),
 
-      catalogProxyUrl,
-      enableCatalogProxy: parseBoolEnv("ENABLE_CATALOG_PROXY", false) && Boolean(catalogProxyUrl),
+      catalogProxyUrl: catalogProxyUrl || "",
+      enableCatalogProxy: parseBoolEnv("ENABLE_CATALOG_PROXY", false),
 
       // Built-in Jellyfin 10.10 Virtual Server (`/jf`) for Swiftfin, Streamyfin, Infuse
       enableJellyfinApi: parseBoolEnv("ENABLE_JELLYFIN_API", true),

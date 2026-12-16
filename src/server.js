@@ -14,7 +14,7 @@
 
 import http from "node:http";
 import { pathToFileURL } from "node:url";
-import { APP_NAME, APP_VERSION, loadConfig } from "./config.js";
+import { APP_NAME, APP_VERSION, loadConfig, normalizeAddonBaseUrl } from "./config.js";
 import { CINEBRIDGE_LOGO_SVG } from "./brand.js";
 import { buildManifest } from "./manifest.js";
 import { StremioServerClient } from "./stremioServer.js";
@@ -22,10 +22,13 @@ import { UpstreamAggregator } from "./upstream.js";
 import { CatalogProxy } from "./catalogProxy.js";
 import { JellyfinRouter } from "./jellyfin/router.js";
 import {
+  getServerSettings,
   loadPersistedDefaults,
   parseConfigSegment,
   savePersistedDefaults,
+  validateAndNormalizeServerSettings,
 } from "./presets.js";
+import { probeCatalogAddon, runSetupDiagnostics } from "./diagnostics.js";
 import { renderConfigurePage } from "./configurePage.js";
 import {
   INFO_HASH_RE,
@@ -230,21 +233,62 @@ export function createBridgeServer(config, deps = {}) {
 
       const { prefs } = configMeta;
 
-      // 0a. Live-Save Default Config: POST /:token/api/save-defaults
+      // 0a. Live-Save Default Config & Server Settings: POST /:token/api/save-defaults
       if (req.method === "POST" && rest.length === 2 && rest[0] === "api" && rest[1] === "save-defaults") {
         const body = await readJsonBody(req);
         const cfgSeg = typeof body?.cfgSegment === "string" ? body.cfgSegment : "";
-        if (!cfgSeg.startsWith("cfg:")) {
+        if (cfgSeg && !cfgSeg.startsWith("cfg:")) {
           sendJson(req, res, 400, { ok: false, error: "Invalid cfgSegment" });
           return;
         }
-        const parsed = parseConfigSegment(cfgSeg, config);
-        const saved = savePersistedDefaults(config, parsed.prefs, cfgSeg, logger);
-        // Clear resolved Jellyfin MediaSource cache so Swiftfin immediately uses the new defaults
-        jellyfinRouter?.clearResolvedCaches?.();
+        let validatedServer = null;
+        if (body?.serverSettings && typeof body.serverSettings === "object") {
+          const checked = validateAndNormalizeServerSettings(body.serverSettings, config);
+          if (!checked.ok) {
+            sendJson(req, res, 400, {
+              ok: false,
+              error: checked.errors[0] || "Invalid server settings",
+              errors: checked.errors,
+            });
+            return;
+          }
+          validatedServer = checked.settings;
+        }
+        if (!cfgSeg && !validatedServer) {
+          sendJson(req, res, 400, { ok: false, error: "Missing cfgSegment or serverSettings" });
+          return;
+        }
+
+        const parsed = cfgSeg
+          ? parseConfigSegment(cfgSeg, config)
+          : parseConfigSegment("", config);
+        const saved = savePersistedDefaults(
+          config,
+          parsed.prefs,
+          cfgSeg || "",
+          logger,
+          validatedServer
+        );
+        const flags = saved.changeFlags || {};
+
+        // Invalidate caches so both Stremio and Swiftfin adopt changes immediately with zero restart
+        jellyfinRouter?.clearResolvedCaches?.(flags);
+        if (flags.catalogChanged) catalogProxy?.clearCache?.();
+        if (flags.backendChanged) stremioClient?.clearCaches?.();
+        if (flags.addonsChanged || flags.backendChanged) upstream?.clearCaches?.();
+
+        const addonPublicBase = resolveAddonPublicBase(req, config);
+        const diagnostics = await runSetupDiagnostics({
+          config,
+          prefs: parsed.prefs,
+          stremioClient,
+          addonPublicBase,
+          probeNetwork: body?.probeNetwork !== false,
+        });
+
         if (config.logLevel !== "silent") {
           logger.info?.(
-            `[config] live defaults updated (disk=${saved.persistedToDisk}, sort=${parsed.prefs.sortBy}, bi=${parsed.prefs.bilingualMode}/${parsed.prefs.bilingualStyle})`
+            `[config] live defaults updated (disk=${saved.persistedToDisk}, backend=${config.streamBackend}/${config.streamMode}, catalog=${config.jellyfinCatalogUrl}, sort=${parsed.prefs.sortBy})`
           );
         }
         sendJson(req, res, 200, {
@@ -252,7 +296,72 @@ export function createBridgeServer(config, deps = {}) {
           persistedToDisk: Boolean(saved.persistedToDisk),
           diskError: saved.error || null,
           prefs: parsed.prefs,
+          serverSettings: getServerSettings(config),
+          diagnostics,
         });
+        return;
+      }
+
+      // 0b. Live Setup Diagnostics: GET /:token/api/diagnostics
+      if (req.method === "GET" && rest.length === 2 && rest[0] === "api" && rest[1] === "diagnostics") {
+        const addonPublicBase = resolveAddonPublicBase(req, config);
+        const probeNetwork = parsedUrl.searchParams.get("probe") !== "0";
+        const diagnostics = await runSetupDiagnostics({
+          config,
+          prefs,
+          stremioClient,
+          addonPublicBase,
+          probeNetwork,
+        });
+        sendJson(req, res, 200, {
+          ok: true,
+          ...diagnostics,
+          serverSettings: getServerSettings(config),
+        });
+        return;
+      }
+
+      // 0c. Live Connection Tester (Backend or Catalog) before saving: POST /:token/api/test-backend
+      if (req.method === "POST" && rest.length === 2 && rest[0] === "api" && rest[1] === "test-backend") {
+        const body = await readJsonBody(req);
+        if (body?.target === "catalog") {
+          let catalogUrl = config.jellyfinCatalogUrl;
+          const rawUrl = String(body?.catalogUrl || "").trim();
+          if (rawUrl) {
+            try {
+              catalogUrl = normalizeAddonBaseUrl(rawUrl);
+            } catch {
+              sendJson(req, res, 400, { ok: false, error: `Invalid Catalog URL: "${rawUrl}"` });
+              return;
+            }
+          }
+          const result = await probeCatalogAddon(catalogUrl, config.userAgent);
+          sendJson(req, res, 200, { ok: result.reachable, result });
+          return;
+        }
+
+        const checked = validateAndNormalizeServerSettings(body?.serverSettings || {}, config);
+        if (!checked.ok) {
+          sendJson(req, res, 400, {
+            ok: false,
+            error: checked.errors[0] || "Invalid backend settings",
+            errors: checked.errors,
+          });
+          return;
+        }
+        const candidate = checked.settings;
+        const authHeader =
+          candidate.torrserverUsername || candidate.torrserverPassword
+            ? `Basic ${Buffer.from(
+                `${candidate.torrserverUsername || ""}:${candidate.torrserverPassword || ""}`,
+                "utf8"
+              ).toString("base64")}`
+            : "";
+        const result = await stremioClient.testBackend({
+          ...candidate,
+          torrserverAuthHeader: authHeader,
+        });
+        sendJson(req, res, 200, { ok: result.reachable, result });
         return;
       }
 
@@ -264,9 +373,18 @@ export function createBridgeServer(config, deps = {}) {
       // 0. Interactive Configuration UI: /:token(/cfg:...)/configure
       if (rest.length === 1 && rest[0] === "configure") {
         const addonPublicBase = resolveAddonPublicBase(req, config);
+        const initialDiagnostics = await runSetupDiagnostics({
+          config,
+          prefs,
+          stremioClient,
+          addonPublicBase,
+          probeNetwork: false,
+        });
         const html = renderConfigurePage({
           config,
           prefs,
+          serverSettings: getServerSettings(config),
+          initialDiagnostics,
           addonPublicBase,
           secretToken: config.secretToken,
           upstreamHealth: upstream.getHealthSnapshot(),

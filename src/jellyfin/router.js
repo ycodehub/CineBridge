@@ -125,7 +125,6 @@ export class JellyfinRouter {
 
     this.username = config.jellyfinUsername || "admin";
     this.password = config.jellyfinPassword || config.secretToken;
-    this.serverName = config.jellyfinServerName || config.addonName || "CineBridge";
     this.isAdmin = Boolean(config.jellyfinIsAdmin);
     this.serverId = deriveServerId(config.addonId, config.secretToken);
     this.userId = deriveUserId(this.username, config.secretToken);
@@ -142,9 +141,19 @@ export class JellyfinRouter {
     this.prewarmedNextEp = new SingleFlightCache(1_800_000, 200);
   }
 
-  clearResolvedCaches() {
+  get serverName() {
+    return this.config.jellyfinServerName || this.config.addonName || "CineBridge";
+  }
+
+  clearResolvedCaches({ catalogChanged = false, backendChanged = false, addonsChanged = false } = {}) {
     this.itemSourcesCache.store.clear();
     this.prewarmedNextEp.store.clear();
+    if (backendChanged || addonsChanged) {
+      this.mediaSourceCache.store.clear();
+    }
+    if (catalogChanged) {
+      this.metadata.clearCatalogCaches();
+    }
   }
 
   /**

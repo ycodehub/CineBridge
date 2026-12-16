@@ -1,203 +1,510 @@
 /**
- * Self-contained, bilingual (EN / VI), mobile-friendly Configuration UI for CineBridge:
- *   GET /<SECRET_TOKEN>/configure
- *   GET /<SECRET_TOKEN>/cfg:<params>/configure
+ * Interactive Bilingual (EN / VI) Zero-Restart Control Panel served at
+ * `GET /<SECRET_TOKEN>/configure` (and `GET /<SECRET_TOKEN>/cfg:.../configure`).
  *
- * Zero external CDN/CSS/JS dependencies — loads instantaneously on LAN/4G/Safari iOS.
+ * Zero external assets or CDN dependencies — works completely offline on LAN/NAS.
  */
 
 import { APP_NAME, APP_VERSION } from "./config.js";
-import { BUILTIN_TORRENT_PROVIDERS } from "./presets.js";
+import { BUILTIN_TORRENT_PROVIDERS, DEFAULT_CINEMETA_URL, getServerSettings } from "./presets.js";
 
 function escapeHtml(str) {
-  return String(str || "")
+  return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function renderConfigurePage({
   config,
   prefs,
+  serverSettings = null,
+  initialDiagnostics = null,
   addonPublicBase,
   secretToken,
   upstreamHealth = {},
 }) {
-  const initialState = {
-    appName: config.addonName || APP_NAME,
-    version: APP_VERSION,
-    addonPublicBase,
-    tokenEncoded: encodeURIComponent(secretToken),
-    prefs,
-    providers: BUILTIN_TORRENT_PROVIDERS.map((p) => ({
+  const safeServerSettings = serverSettings || getServerSettings(config);
+  const providers = BUILTIN_TORRENT_PROVIDERS.map((p) => {
+    const health = upstreamHealth[p.url] || { state: "closed", failures: 0 };
+    return {
       id: p.id,
       label: p.label,
       description: p.description,
       descriptionVi: p.descriptionVi || p.description,
-    })),
-    streamBackend: config.streamBackend || "stremio",
-    streamMode: config.streamMode,
-    enableJellyfinApi: Boolean(config.enableJellyfinApi),
+      healthState: health.state,
+    };
+  });
+
+  const initialState = {
+    addonPublicBase,
+    tokenEncoded: encodeURIComponent(secretToken),
+    appVersion: APP_VERSION,
+    defaultCinemetaUrl: DEFAULT_CINEMETA_URL,
+    jellyfinEnabled: Boolean(config.enableJellyfinApi),
     jellyfinUsername: config.jellyfinUsername || "admin",
-    hasPersistentDataDir: Boolean(config.jellyfinDataDir),
-    upstreamHealth,
+    jellyfinCustomPassword: Boolean(config.jellyfinPassword),
+    dataDirConfigured: Boolean(config.jellyfinDataDir),
+    prefs,
+    serverSettings: safeServerSettings,
+    initialDiagnostics,
+    providers,
   };
 
   const safeJsonState = JSON.stringify(initialState).replace(/</g, "\\u003c");
+  const titleBrand = config.addonName || APP_NAME;
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <title>${escapeHtml(config.addonName || APP_NAME)} — Configure</title>
+  <title>${escapeHtml(titleBrand)} — Control Hub</title>
   <style>
     :root {
-      --bg: #0b0e14;
-      --card: #141923;
-      --card-2: #1b2230;
-      --border: #263043;
-      --text: #eef2f8;
-      --muted: #93a1b8;
+      --bg: #0b0f19;
+      --card: #121827;
+      --card-2: #172033;
+      --border: #253049;
+      --text: #e6ecff;
+      --muted: #8f9bb8;
       --accent: #6c7bff;
       --accent-2: #38d9e9;
-      --ok: #34d399;
-      --warn: #fbbf24;
+      --ok: #2ecc71;
+      --warn: #f1c40f;
+      --danger: #e74c3c;
+      --info: #4aa3ff;
       --radius: 14px;
     }
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      padding: 20px 14px 48px;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at top, #151c2e 0%, var(--bg) 55%);
+      background: radial-gradient(circle at top right, #171e38 0%, var(--bg) 55%);
       color: var(--text);
       line-height: 1.5;
+      padding: 20px 14px 92px;
     }
-    .wrap { max-width: 740px; margin: 0 auto; }
+    .wrap { max-width: 960px; margin: 0 auto; }
     header {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; margin-bottom: 18px; flex-wrap: wrap;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
     }
     .brand { display: flex; align-items: center; gap: 12px; }
-    .brand img { width: 42px; height: 42px; border-radius: 10px; flex-shrink: 0; }
-    h1 { margin: 0; font-size: 22px; letter-spacing: -0.3px; }
+    .brand img { width: 44px; height: 44px; border-radius: 11px; flex-shrink: 0; }
+    h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      background: linear-gradient(90deg, #fff, var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .subtitle { color: var(--muted); font-size: 0.88rem; margin: 2px 0 0; }
     .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge {
-      font-size: 12px; padding: 4px 10px; border-radius: 999px;
-      background: rgba(108,123,255,0.16); color: #b9c2ff;
-      border: 1px solid rgba(108,123,255,0.35);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(108, 123, 255, 0.14);
+      border: 1px solid rgba(108, 123, 255, 0.35);
+      color: #c8d0ff;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
     }
     .lang-toggle {
-      display: inline-flex; border-radius: 999px; overflow: hidden;
-      border: 1px solid var(--border); background: var(--card-2);
+      display: inline-flex;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
     }
     .lang-toggle button {
-      padding: 4px 10px; font-size: 12px; font-weight: 600;
-      background: transparent; color: var(--muted); border: none; cursor: pointer;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
     }
-    .lang-toggle button.active { background: var(--accent); color: #fff; }
-    .subtitle { color: var(--muted); font-size: 13.5px; margin: 2px 0 0; }
+    .lang-toggle button.active {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    /* Status strip */
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+    .pill.ok { border-color: rgba(46, 204, 113, 0.45); background: rgba(46, 204, 113, 0.08); }
+    .pill.ok .dot { background: var(--ok); box-shadow: 0 0 8px rgba(46, 204, 113, 0.65); }
+    .pill.warn { border-color: rgba(241, 196, 15, 0.45); background: rgba(241, 196, 15, 0.08); }
+    .pill.warn .dot { background: var(--warn); }
+    .pill.error { border-color: rgba(231, 76, 60, 0.55); background: rgba(231, 76, 60, 0.1); }
+    .pill.error .dot { background: var(--danger); box-shadow: 0 0 8px rgba(231, 76, 60, 0.65); }
+    .pill-refresh {
+      margin-left: auto;
+      padding: 6px 11px;
+      font-size: 0.78rem;
+      border-radius: 999px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .pill-refresh:hover { color: var(--text); border-color: var(--accent); }
+
+    /* Diagnostics alert panel */
+    .diag-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .diag-item {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 13px;
+      border-radius: 12px;
+      font-size: 0.85rem;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+    .diag-item.error {
+      border-color: rgba(231, 76, 60, 0.55);
+      background: rgba(231, 76, 60, 0.11);
+      color: #ffd5d0;
+    }
+    .diag-item.warn {
+      border-color: rgba(241, 196, 15, 0.45);
+      background: rgba(241, 196, 15, 0.09);
+      color: #fff2bf;
+    }
+    .diag-item.info {
+      border-color: rgba(74, 163, 255, 0.38);
+      background: rgba(74, 163, 255, 0.08);
+      color: #cfe6ff;
+    }
+    .diag-item.ok {
+      border-color: rgba(46, 204, 113, 0.45);
+      background: rgba(46, 204, 113, 0.09);
+      color: #ccf7dc;
+    }
+    .diag-body { display: flex; gap: 8px; align-items: flex-start; }
+    .diag-icon { flex-shrink: 0; font-size: 0.95rem; line-height: 1.4; }
+    .diag-jump {
+      flex-shrink: 0;
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .diag-jump:hover { background: rgba(255, 255, 255, 0.16); }
+
     .card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      transition: border-color 0.25s, box-shadow 0.25s;
+    }
+    .card.highlight {
+      border-color: var(--accent-2);
+      box-shadow: 0 0 0 2px rgba(56, 217, 233, 0.35), 0 8px 28px rgba(0, 0, 0, 0.35);
     }
     .card h2 {
-      margin: 0 0 12px; font-size: 15px; font-weight: 600;
-      display: flex; align-items: center; gap: 8px;
+      margin: 0 0 12px;
+      font-size: 1.02rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
-    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
-    select, input[type="text"], input[type="number"] {
-      width: 100%; padding: 10px 12px; border-radius: 10px;
-      background: var(--card-2); color: var(--text);
-      border: 1px solid var(--border); font-size: 14px; outline: none;
+    .backend-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
     }
-    select:focus, input:focus { border-color: var(--accent); }
+    @media (max-width: 720px) {
+      .backend-grid { grid-template-columns: 1fr; }
+    }
+    .backend-opt {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px 13px;
+      border-radius: 12px;
+      background: var(--card-2);
+      border: 1.5px solid var(--border);
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s;
+    }
+    .backend-opt input { display: none; }
+    .backend-opt .b-title { font-weight: 700; font-size: 0.92rem; display: flex; align-items: center; gap: 6px; }
+    .backend-opt .b-desc { font-size: 0.78rem; color: var(--muted); }
+    .backend-opt.active {
+      border-color: var(--accent);
+      background: rgba(108, 123, 255, 0.15);
+      box-shadow: 0 0 0 1px rgba(108, 123, 255, 0.35);
+    }
+    .backend-opt.active .b-title { color: #fff; }
+
+    .row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
+    @media (max-width: 760px) {
+      .row-2 { grid-template-columns: 1fr; }
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    label.field.full { grid-column: 1 / -1; }
+    select, input[type="number"], input[type="text"], input[type="password"], textarea {
+      width: 100%;
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 0.9rem;
+      font-family: inherit;
+      outline: none;
+    }
+    textarea {
+      min-height: 74px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+    }
+    select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+    .inline-input-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .inline-input-row input { flex: 1; }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .chip {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 8px 12px; border-radius: 10px; cursor: pointer;
-      background: var(--card-2); border: 1px solid var(--border);
-      font-size: 13.5px; user-select: none; transition: 0.15s;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 0.86rem;
+      user-select: none;
+      transition: all 0.15s;
     }
     .chip input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
     .chip.active {
-      background: rgba(108,123,255,0.18);
-      border-color: var(--accent); color: #fff;
+      background: rgba(108, 123, 255, 0.18);
+      border-color: var(--accent);
+      color: #fff;
     }
     .provider-list { display: flex; flex-direction: column; gap: 8px; }
     .provider {
-      display: flex; align-items: flex-start; gap: 10px;
-      padding: 10px 12px; border-radius: 10px;
-      background: var(--card-2); border: 1px solid var(--border); cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
     }
-    .provider input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; }
-    .provider strong { font-size: 14px; display: block; }
-    .provider span { font-size: 12.5px; color: var(--muted); }
-    .toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 12px; }
+    .provider-left { display: flex; gap: 10px; align-items: flex-start; }
+    .provider-left input { accent-color: var(--accent); margin-top: 3px; width: 16px; height: 16px; }
+    .provider-name { font-weight: 600; font-size: 0.92rem; }
+    .provider-desc { color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+    .status-dot {
+      font-size: 0.74rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .st-ok { background: rgba(46, 204, 113, 0.15); color: var(--ok); }
+    .st-warn { background: rgba(241, 196, 15, 0.15); color: var(--warn); }
+    .dimmed { opacity: 0.58; }
+    .toggles { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; }
     .toggle {
-      display: flex; align-items: center; gap: 10px; cursor: pointer;
-      padding: 9px 12px; border-radius: 10px;
-      background: var(--card-2); border: 1px solid var(--border); font-size: 13.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      font-size: 0.88rem;
     }
     .toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
-    .url-label { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
     .url-box {
+      background: #080c15;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12.5px; word-break: break-all;
-      background: #090c12; border: 1px solid var(--border);
-      padding: 11px 12px; border-radius: 10px; color: var(--accent-2);
+      font-size: 0.78rem;
+      word-break: break-all;
+      color: var(--accent-2);
       margin-bottom: 10px;
     }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
-    button, a.btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 10px 15px; border-radius: 10px; font-size: 13.5px; font-weight: 600;
-      cursor: pointer; text-decoration: none; border: none; transition: 0.15s;
+    .url-label { font-size: 0.8rem; color: var(--muted); margin: 10px 0 5px; font-weight: 600; }
+    .connect-pane {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
     }
-    .btn-primary { background: var(--accent); color: #fff; }
-    .btn-primary:hover { filter: brightness(1.08); }
+    .connect-pane h3 { margin: 0 0 6px; font-size: 0.96rem; display: flex; align-items: center; gap: 6px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 8px; }
+    button, a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: none;
+      border-radius: 10px;
+      padding: 9px 14px;
+      font-size: 0.87rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.08s, opacity 0.15s;
+    }
+    button:active, a.btn:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, var(--accent), #4f5ef7); color: #fff; }
     .btn-secondary { background: var(--card-2); color: var(--text); border: 1px solid var(--border); }
     .btn-secondary:hover { border-color: var(--accent); }
     .btn-ghost { background: transparent; color: var(--muted); border: 1px dashed var(--border); }
-    .toast { display: none; margin-top: 10px; font-size: 13px; color: var(--ok); }
+    .btn-sm { padding: 7px 11px; font-size: 0.8rem; }
+    .toast {
+      margin-top: 8px;
+      font-size: 0.84rem;
+      min-height: 18px;
+      color: var(--ok);
+    }
+    .toast.err { color: var(--danger); }
+    .toast.warn { color: var(--warn); }
     .preview {
-      margin-top: 14px; display: none;
-      background: #090c12; border: 1px solid var(--border);
-      border-radius: 10px; padding: 12px; font-size: 13px;
+      margin-top: 12px;
+      background: #080c15;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: none;
+      font-size: 0.84rem;
     }
-    .preview-item {
-      padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06);
-      display: grid; grid-template-columns: 110px 1fr; gap: 10px;
-    }
+    .preview-item { padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
     .preview-item:last-child { border-bottom: none; }
-    .preview-name { color: #b9c2ff; font-weight: 600; white-space: pre-line; font-size: 12.5px; }
-    .preview-title { color: var(--text); white-space: pre-line; font-size: 12.5px; }
-    .sub-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .sub-pill {
-      font-size: 12px; padding: 3px 8px; border-radius: 8px;
-      background: rgba(52,211,153,0.12); color: #a7f3d0;
-      border: 1px solid rgba(52,211,153,0.3);
+    .preview-name { font-weight: 600; color: #fff; white-space: pre-line; }
+    .preview-title { color: var(--muted); white-space: pre-line; margin-top: 3px; font-size: 0.8rem; }
+    .hint { color: var(--muted); font-size: 0.8rem; margin-top: 8px; }
+    .divider { height: 1px; background: var(--border); margin: 14px 0; }
+    .sub-box {
+      background: rgba(8, 12, 21, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-top: 10px;
     }
-    .hint { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
-    code { color: #c7d2fe; }
+
+    /* Sticky bottom save bar when unsaved changes exist */
+    .sticky-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%) translateY(120%);
+      width: min(920px, calc(100% - 24px));
+      background: rgba(18, 24, 39, 0.96);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--accent);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+      z-index: 50;
+      transition: transform 0.2s ease;
+    }
+    .sticky-bar.visible { transform: translateX(-50%) translateY(0); }
+    .sticky-text { font-size: 0.86rem; font-weight: 600; color: #dbe3ff; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
       <div class="brand">
-        <img src="/logo.svg" alt="${escapeHtml(config.addonName || APP_NAME)}" />
+        <img src="/logo.svg" alt="${escapeHtml(titleBrand)}" />
         <div>
-          <h1>${escapeHtml(config.addonName || APP_NAME)}</h1>
+          <h1 id="headerTitle">${escapeHtml(titleBrand)}</h1>
           <p class="subtitle" data-i18n="subtitle"></p>
         </div>
       </div>
       <div class="header-right">
-        <span class="badge">v${escapeHtml(APP_VERSION)} · ${escapeHtml(config.streamBackend)} · ${escapeHtml(config.streamMode)}</span>
+        <span class="badge" id="headerBadge">v${escapeHtml(APP_VERSION)} · ${escapeHtml(safeServerSettings.streamBackend)} · ${escapeHtml(safeServerSettings.streamMode)}</span>
         <div class="lang-toggle" role="group" aria-label="Language">
           <button type="button" id="langEnBtn">EN</button>
           <button type="button" id="langViBtn">VI</button>
@@ -205,8 +512,131 @@ export function renderConfigurePage({
       </div>
     </header>
 
-    <div class="card">
-      <h2 data-i18n="sec1"></h2>
+    <!-- Live Status Pills -->
+    <div class="status-strip">
+      <span class="pill" id="pillBackend"><span class="dot"></span><span id="pillBackendText">Backend...</span></span>
+      <span class="pill" id="pillCatalog"><span class="dot"></span><span id="pillCatalogText">Catalog...</span></span>
+      <span class="pill" id="pillStorage"><span class="dot"></span><span id="pillStorageText">Storage...</span></span>
+      <button type="button" class="pill-refresh" id="refreshDiagBtn" data-i18n="refreshDiag"></button>
+    </div>
+
+    <!-- Smart Setup Diagnostics & Warnings Panel -->
+    <div class="diag-panel" id="diagPanel"></div>
+
+    <!-- Card 1: Streaming Backend & Custom / Debrid Addons -->
+    <div class="card" id="card-backend">
+      <h2 data-i18n="secBackend"></h2>
+      <div class="backend-grid" id="backendSelector">
+        <label class="backend-opt" data-backend="stremio">
+          <input type="radio" name="streamBackend" value="stremio" />
+          <span class="b-title">🟣 Stremio Server</span>
+          <span class="b-desc" data-i18n="bStremioDesc"></span>
+        </label>
+        <label class="backend-opt" data-backend="torrserver">
+          <input type="radio" name="streamBackend" value="torrserver" />
+          <span class="b-title">⚡ TorrServer MatriX</span>
+          <span class="b-desc" data-i18n="bTorrDesc"></span>
+        </label>
+        <label class="backend-opt" data-backend="debrid">
+          <input type="radio" name="streamBackend" value="debrid" />
+          <span class="b-title">☁️ Debrid / Direct HTTP</span>
+          <span class="b-desc" data-i18n="bDebridDesc"></span>
+        </label>
+      </div>
+
+      <div class="row">
+        <label class="field">
+          <span data-i18n="deliveryModeLbl"></span>
+          <select id="streamMode">
+            <option value="proxy" data-i18n="modeProxy"></option>
+            <option value="direct" data-i18n="modeDirect"></option>
+          </select>
+        </label>
+
+        <label class="field" id="wrapStremioInternal">
+          <span data-i18n="stremioUrlLbl"></span>
+          <input type="text" id="stremioInternalUrl" placeholder="http://stremio-server:11470" />
+        </label>
+
+        <label class="field" id="wrapStremioPublic" style="display:none;">
+          <span data-i18n="stremioPubLbl"></span>
+          <input type="text" id="stremioPublicUrl" placeholder="https://stremio.yourdomain.com" />
+        </label>
+
+        <label class="field" id="wrapTorrUrl" style="display:none;">
+          <span data-i18n="torrUrlLbl"></span>
+          <input type="text" id="torrserverUrl" placeholder="http://torrserver:8090" />
+        </label>
+
+        <label class="field" id="wrapTorrPublic" style="display:none;">
+          <span data-i18n="torrPubLbl"></span>
+          <input type="text" id="torrserverPublicUrl" placeholder="https://torrserver.yourdomain.com" />
+        </label>
+
+        <label class="field" id="wrapTorrUser" style="display:none;">
+          <span data-i18n="torrUserLbl"></span>
+          <input type="text" id="torrserverUsername" placeholder="(optional)" autocomplete="off" />
+        </label>
+
+        <label class="field" id="wrapTorrPass" style="display:none;">
+          <span id="torrPassLblSpan" data-i18n="torrPassLbl"></span>
+          <input type="password" id="torrserverPassword" placeholder="(leave blank to keep)" autocomplete="new-password" />
+        </label>
+      </div>
+
+      <div class="sub-box">
+        <label class="field full">
+          <span id="customAddonsLbl" data-i18n="customAddonsLbl"></span>
+          <textarea id="torrentAddons" placeholder="https://torrentio.strem.fun/realdebrid=YOUR_KEY/manifest.json"></textarea>
+        </label>
+        <p class="hint" id="customAddonsHint" data-i18n="customAddonsHint"></p>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn-secondary btn-sm" id="testBackendBtn" data-i18n="testBackendBtn"></button>
+      </div>
+      <div class="toast" id="backendTestToast"></div>
+    </div>
+
+    <!-- Card 2: Catalog, Metadata & App Experience -->
+    <div class="card" id="card-catalog">
+      <h2 data-i18n="secCatalog"></h2>
+      <div class="row">
+        <label class="field">
+          <span data-i18n="catalogModeLbl"></span>
+          <select id="catalogMode">
+            <option value="cinemeta" data-i18n="catalogCinemeta"></option>
+            <option value="custom" data-i18n="catalogCustom"></option>
+          </select>
+        </label>
+        <label class="field">
+          <span data-i18n="jfServerNameLbl"></span>
+          <input type="text" id="jellyfinServerName" maxlength="48" placeholder="CineBridge" />
+        </label>
+      </div>
+
+      <div id="customCatalogWrap" style="margin-top: 12px; display:none;">
+        <label class="field full">
+          <span data-i18n="catalogUrlLbl"></span>
+          <div class="inline-input-row">
+            <input type="text" id="jellyfinCatalogUrl" placeholder="https://tmdb-discover-plus.elfhosted.com/.../manifest.json" />
+            <button type="button" class="btn-secondary btn-sm" id="testCatalogBtn" data-i18n="testCatalogBtn"></button>
+          </div>
+        </label>
+        <p class="hint" data-i18n="catalogCustomHint"></p>
+      </div>
+      <div class="toast" id="catalogTestToast"></div>
+
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="enableSkipIntro" /> <span data-i18n="skipIntroLbl"></span></label>
+        <label class="toggle"><input type="checkbox" id="enableCatalogProxy" /> <span data-i18n="catalogProxyLbl"></span></label>
+      </div>
+      <p class="hint" data-i18n="catalogHint"></p>
+    </div>
+
+    <!-- Card 3: Quality Filters, Sorting & Parallel Scrapers -->
+    <div class="card" id="card-filters">
+      <h2 data-i18n="secFilters"></h2>
       <div class="chips" id="resChips">
         <label class="chip"><input type="checkbox" value="4k" /> 4K (2160p)</label>
         <label class="chip"><input type="checkbox" value="1080p" /> Full HD (1080p)</label>
@@ -257,16 +687,18 @@ export function renderConfigurePage({
         <label class="toggle"><input type="checkbox" id="excludeAv1" /> <span data-i18n="noAv1"></span></label>
         <label class="toggle"><input type="checkbox" id="fallbackOnEmpty" /> <span data-i18n="fbEmpty"></span></label>
       </div>
+
+      <div class="divider"></div>
+      <div id="card-sources">
+        <h2 style="font-size: 0.94rem; margin-bottom: 8px;" data-i18n="secSources"></h2>
+        <div class="provider-list" id="providerList"></div>
+        <p class="hint" id="sourcesHint" data-i18n="secSourcesHint"></p>
+      </div>
     </div>
 
-    <div class="card">
-      <h2 data-i18n="sec2"></h2>
-      <div class="provider-list" id="providerList"></div>
-      <p class="hint" data-i18n="sec2Hint"></p>
-    </div>
-
-    <div class="card">
-      <h2 data-i18n="sec3"></h2>
+    <!-- Card 4: Subtitles & Global Bilingual Merger -->
+    <div class="card" id="card-subtitles">
+      <h2 data-i18n="secSubtitles"></h2>
       <div class="row">
         <label class="field">
           <span data-i18n="langsLabel"></span>
@@ -309,13 +741,7 @@ export function renderConfigurePage({
         </label>
         <label class="field">
           <span data-i18n="biAutoLabel"></span>
-          <select id="bilingualAuto">
-            <option value="none" data-i18n="biAutoNone"></option>
-            <option value="vie" data-i18n="biAutoVie"></option>
-            <option value="eng" data-i18n="biAutoEng"></option>
-            <option value="bi-l1" data-i18n="biAutoBi1"></option>
-            <option value="bi-l2" data-i18n="biAutoBi2"></option>
-          </select>
+          <select id="bilingualAuto"></select>
         </label>
         <label class="field">
           <span data-i18n="biStyleLabel"></span>
@@ -345,45 +771,113 @@ export function renderConfigurePage({
       </div>
     </div>
 
-    <div class="card">
-      <h2 data-i18n="sec4"></h2>
-      <p class="url-label" data-i18n="stremioPinnedLbl"></p>
-      <div class="url-box" id="manifestUrlBox"></div>
+    <!-- Card 5: Save Live to Server & Test Stream -->
+    <div class="card" id="card-save">
+      <h2 data-i18n="secSave"></h2>
       <div class="actions">
         <button type="button" class="btn-primary" id="saveDefaultsBtn" data-i18n="saveBtn"></button>
-        <button type="button" class="btn-secondary" id="copyBtn" data-i18n="copyStremioBtn"></button>
-        <a class="btn btn-secondary" id="stremioInstallBtn" href="#" data-i18n="openStremioBtn"></a>
         <button type="button" class="btn-secondary" id="testBtn" data-i18n="testBtn"></button>
         <button type="button" class="btn-ghost" id="resetBtn" data-i18n="resetBtn"></button>
       </div>
       <div class="toast" id="toast"></div>
-      <p class="hint" data-i18n="sec4Hint"></p>
+      <p class="hint" data-i18n="saveHint"></p>
       <div class="preview" id="previewBox"></div>
     </div>
 
-    <div class="card" id="jfCard" style="display:none;">
-      <h2 data-i18n="sec5"></h2>
-      <p class="url-label" data-i18n="jfBaseLbl"></p>
-      <div class="url-box" id="jfBaseUrlBox"></div>
-      <p class="url-label" data-i18n="jfPinnedLbl"></p>
-      <div class="url-box" id="jfUrlBox"></div>
-      <div class="actions">
-        <button type="button" class="btn-primary" id="copyJfBaseBtn" data-i18n="copyJfBaseBtn"></button>
-        <button type="button" class="btn-secondary" id="copyJfBtn" data-i18n="copyJfPinnedBtn"></button>
+    <!-- Card 6: Connect Client Apps (2 Equal Outputs: Jellyfin /jf + Stremio Addon) -->
+    <div class="card" id="card-connect">
+      <h2 data-i18n="secConnect"></h2>
+      <div class="row-2">
+        <!-- Output A: Jellyfin Virtual Server (/jf) -->
+        <div class="connect-pane" id="jfPane">
+          <h3 data-i18n="jfPaneTitle"></h3>
+          <p class="hint" style="margin: 0 0 6px;" data-i18n="jfPaneSub"></p>
+          <p class="url-label" data-i18n="jfBaseLbl"></p>
+          <div class="url-box" id="jfBaseUrlBox"></div>
+          <p class="url-label" data-i18n="jfPinnedLbl"></p>
+          <div class="url-box" id="jfUrlBox"></div>
+          <div class="actions">
+            <button type="button" class="btn-primary btn-sm" id="copyJfBaseBtn" data-i18n="copyJfBaseBtn"></button>
+            <button type="button" class="btn-secondary btn-sm" id="copyJfBtn" data-i18n="copyJfPinnedBtn"></button>
+          </div>
+          <div class="toast" id="jfToast"></div>
+          <p class="hint" id="jfHint"></p>
+        </div>
+
+        <!-- Output B: Stremio Addon Protocol -->
+        <div class="connect-pane">
+          <h3 data-i18n="stremioPaneTitle"></h3>
+          <p class="hint" style="margin: 0 0 6px;" data-i18n="stremioPaneSub"></p>
+          <p class="url-label" data-i18n="stremioBaseLbl"></p>
+          <div class="url-box" id="manifestBaseUrlBox"></div>
+          <p class="url-label" data-i18n="stremioPinnedLbl"></p>
+          <div class="url-box" id="manifestUrlBox"></div>
+          <div class="actions">
+            <button type="button" class="btn-primary btn-sm" id="copyBaseBtn" data-i18n="copyStremioBaseBtn"></button>
+            <button type="button" class="btn-secondary btn-sm" id="copyBtn" data-i18n="copyStremioBtn"></button>
+            <a class="btn btn-secondary btn-sm" id="stremioInstallBtn" href="#" data-i18n="openStremioBtn"></a>
+          </div>
+          <div class="toast" id="stremioToast"></div>
+          <p class="hint" data-i18n="stremioHint"></p>
+        </div>
       </div>
-      <div class="toast" id="jfToast"></div>
-      <p class="hint" id="jfHint"></p>
+    </div>
+  </div>
+
+  <!-- Sticky Save Reminder Bar when user edits settings -->
+  <div class="sticky-bar" id="stickyBar">
+    <span class="sticky-text" data-i18n="unsavedBanner"></span>
+    <div class="actions" style="margin:0;">
+      <button type="button" class="btn-primary btn-sm" id="stickySaveBtn" data-i18n="saveBtn"></button>
     </div>
   </div>
 
   <script>
     const STATE = ${safeJsonState};
     const p = STATE.prefs;
+    const srv = STATE.serverSettings;
+
+    const ISO_SHORT = {
+      eng: "EN", vie: "VI", spa: "ES", fra: "FR", deu: "DE",
+      jpn: "JP", kor: "KR", zho: "ZH", por: "PT", pob: "PT-BR",
+      ita: "IT", rus: "RU", tha: "TH", ind: "ID", nld: "NL",
+      pol: "PL", tur: "TR", ara: "AR", hin: "HI", ukr: "UK",
+    };
 
     const I18N = {
       en: {
-        subtitle: "Self-hosted Stremio Addon & Jellyfin Virtual Server — filters, sources & real-time bilingual subtitles",
-        sec1: "🎞️ 1. Quality Filters & Sorting",
+        subtitle: "Universal self-hosted media bridge — any torrent/debrid backend & catalog → Jellyfin (/jf) & Stremio Addon",
+        refreshDiag: "↻ Recheck Status",
+        secBackend: "🔌 1. Streaming Backend & Custom / Debrid Addons",
+        bStremioDesc: "Self-hosted stremio/server (free P2P EngineFS + disk cache)",
+        bTorrDesc: "Self-hosted TorrServer MatriX (lightweight Go P2P, RAM cache)",
+        bDebridDesc: "Zero torrent engine — direct HTTPS via Real-Debrid / TorBox / AllDebrid",
+        deliveryModeLbl: "Video Delivery Mode",
+        modeProxy: "Proxy via CineBridge (Recommended — 1 HTTPS domain)",
+        modeDirect: "Direct URL / 307 Redirect (Zero server bandwidth)",
+        stremioUrlLbl: "Stremio Server Internal URL",
+        stremioPubLbl: "Stremio Server Public HTTPS URL (required for Direct)",
+        torrUrlLbl: "TorrServer Internal URL",
+        torrPubLbl: "TorrServer Public HTTPS URL (required for Direct)",
+        torrUserLbl: "TorrServer Username (optional)",
+        torrPassLbl: "TorrServer Password",
+        torrPassSaved: "TorrServer Password (saved ✓ — leave blank to keep)",
+        customAddonsLbl: "Custom / Debrid Stremio Addon URLs (1 per line)",
+        customAddonsLblDebrid: "Debrid Stremio Addon URLs (REQUIRED in Debrid mode — 1 per line)",
+        customAddonsHint: "Paste any Stremio stream addon manifest URL (e.g. Torrentio RD/TorBox, Comet, MediaFusion, AIOStreams). Saved privately on server — never leaked into client URLs.",
+        testBackendBtn: "🔌 Test Backend Connection",
+        secCatalog: "🎬 2. Catalog, Metadata & App Experience (No Restart)",
+        catalogModeLbl: "Movie & Series Catalog Source",
+        catalogCinemeta: "Cinemeta (Default — English)",
+        catalogCustom: "Custom Stremio Catalog Addon (Vietnamese / Localized / TMDB+)",
+        catalogUrlLbl: "Catalog Addon Manifest URL",
+        testCatalogBtn: "🧪 Test Catalog",
+        catalogCustomHint: "Paste any Stremio catalog/meta addon URL (e.g. TMDB Discover+ for Vietnamese/Spanish/Japanese titles & descriptions, Cyberflix, or Anime Kitsu). Takes effect immediately on Save!",
+        jfServerNameLbl: "Jellyfin Display Name (Swiftfin / Infuse)",
+        skipIntroLbl: "Enable native Skip Intro & Credits (TheIntroDB v2)",
+        catalogProxyLbl: "Also proxy this Catalog in Stremio Addon (1-URL all-in-one for Reelo/Vidi)",
+        catalogHint: "Applies instantly to Jellyfin (/jf) and Stremio Catalog Proxy — clears catalog cache automatically with zero restart.",
+        secFilters: "🎞️ 3. Quality Filters, Sorting & P2P Scrapers",
         sortLabel: "Sort Priority",
         sortBalanced: "Balanced (Quality + Seeders)",
         sortQuality: "Best Quality (4K · DV/HDR · Remux)",
@@ -400,9 +894,10 @@ export function renderConfigurePage({
         maxStreamsLabel: "Max Streams",
         noAv1: "Hide AV1 codec (older devices)",
         fbEmpty: "Relax filters automatically if 0 streams match",
-        sec2: "🌐 2. Parallel Torrent Scrapers",
-        sec2Hint: "Protected by Soft-Deadline (1.2s grace after first responder) & Circuit Breaker so slow/down scrapers never stall playback.",
-        sec3: "💬 3. Subtitles, Auto-Select & Real-Time Bilingual Merge",
+        secSources: "🌐 Parallel P2P Torrent Scrapers",
+        secSourcesHint: "Protected by Soft-Deadline (1.2s grace after first responder) & Circuit Breaker so slow/down scrapers never stall playback.",
+        secSourcesDebridNote: "Debrid mode active: CineBridge queries your Custom/Debrid Addon URLs directly and skips public P2P scrapers.",
+        secSubtitles: "💬 4. Subtitles & Real-Time Global Bilingual Merge",
         langsLabel: "Subtitle Languages (1st, 2nd)",
         langsCustomOpt: "Custom ISO 639-2 codes...",
         customLangsLabel: "Custom codes (comma-separated, e.g. tha,eng)",
@@ -417,366 +912,971 @@ export function renderConfigurePage({
         biOff: "Disabled",
         biAutoLabel: "Auto-Select Default Subtitle on Play",
         biAutoNone: "Off (manual select / client app default)",
-        biAutoVie: "Auto-select Monolingual Vietnamese (Swiftfin)",
-        biAutoEng: "Auto-select Monolingual English (Swiftfin)",
-        biAutoBi1: "Auto-select Bilingual (Swiftfin & when client prefers 1st lang)",
-        biAutoBi2: "Auto-select Bilingual (Swiftfin & when client prefers 2nd lang)",
         biStyleLabel: "Bilingual Bottom-Line Style",
-        stylePlain: "Plain (same font on both lines)",
-        styleGold: "Soft Gold (#FFE082 — easiest to scan, recommended)",
-        styleItalic: "Italic bottom line",
+        stylePlain: "Plain White",
+        styleGold: "Soft Gold (#FFD966) — Recommended",
+        styleItalic: "Italic",
         styleGoldItalic: "Soft Gold + Italic",
-        maxSubsLabel: "Max Subtitles / Language",
-        prefixLabel: "Stream Name Prefix",
-        compactLbl: "Compact 2-line stream display",
-        embedLbl: "Embed subtitles inside every stream",
-        sec4: "🚀 4. Save Defaults or Install in Stremio / Reelo / Vidi",
-        stremioPinnedLbl: "Stremio / Reelo Manifest URL (with pinned config):",
-        saveBtn: "💾 Save as Server Defaults (Swiftfin & Reelo)",
-        copyStremioBtn: "📋 Copy Manifest URL",
-        openStremioBtn: "⚡ Open in Stremio",
-        testBtn: "🧪 Live Test (Inception)",
-        resetBtn: "↺ Reset",
-        sec4Hint: "Click <strong>Save as Server Defaults</strong> to apply changes immediately to your base <code>/jf</code> (Swiftfin) and <code>/&lt;TOKEN&gt;/manifest.json</code> URLs without re-adding the server.",
-        sec5: "📺 5. Connect Swiftfin / Streamyfin / Infuse (Jellyfin API)",
-        jfBaseLbl: "Recommended Base Server URL (auto-tracks your Saved Defaults):",
-        jfPinnedLbl: "Or Profile-Pinned Server URL (e.g. separate 4G ≤5GB profile):",
-        copyJfBaseBtn: "📋 Copy Base /jf URL (Recommended)",
-        copyJfPinnedBtn: "📋 Copy Pinned /jf/cfg URL",
-        jfHintHtml: (u) => \`Open <strong>Swiftfin</strong> (or Streamyfin / Infuse Direct Mode) → <strong>Add Server</strong> → paste the URL above.<br />• <strong>Username:</strong> <code>\${u}</code> &nbsp;|&nbsp; <strong>Password:</strong> your <code>SECRET_TOKEN</code> (or <code>JELLYFIN_PASSWORD</code>).\`,
-        savedDisk: "✅ Saved as server defaults on disk! Swiftfin (/jf) and Reelo now use these settings immediately.",
-        savedRam: "✅ Applied in server memory! Mount a writable /data volume to persist across container restarts.",
-        savedErr: (e) => \`⚠️ Applied in RAM, but failed writing to /data (\${e}). Ensure container user (UID 1000) has write permission or set user: "PUID:PGID" in Compose.\`,
-        copiedManifest: "✅ Manifest URL copied!",
-        copiedJf: "✅ Jellyfin Server URL copied! Paste into Swiftfin / Streamyfin → Add Server.",
-        copyFail: "Please copy the URL from the box above manually.",
-        testing: "⏳ Querying live scrapers & subtitles for <strong>Inception (tt1375666)</strong>...",
-        testedOk: (ms, sc, subc) => \`✅ Done in <strong>\${ms}ms</strong> — Returned <strong>\${sc} streams</strong> &amp; <strong>\${subc} subtitles</strong> (top 6 shown):\`,
+        maxSubsLabel: "Max Subs / Language",
+        prefixLabel: "Stream Prefix",
+        compactLbl: "Compact 2-line mobile formatting",
+        embedLbl: "Embed subtitles directly inside stream results",
+        secSave: "💾 5. Apply Live to Server (Zero Restart)",
+        saveBtn: "💾 Save to Server (Apply Immediately)",
+        testBtn: "🧪 Live Test Stream (Inception)",
+        resetBtn: "↺ Reset Form",
+        saveHint: "Saves Backend, Catalog, Filters & Subtitles straight to /data/bridge-prefs.json and applies instantly to all connected clients without restarting Docker.",
+        secConnect: "📱 6. Connect Your Client Apps",
+        jfPaneTitle: "📺 Jellyfin Apps (Swiftfin · Streamyfin · Infuse)",
+        jfPaneSub: "Full Netflix-style UI: catalogs, cast photos, Continue Watching, Skip Intro, bilingual subs & Direct Play HTTP.",
+        jfBaseLbl: "Recommended Base URL (follows live saved defaults):",
+        jfPinnedLbl: "Optional Profile-Pinned URL (e.g. separate 4G/5G profile):",
+        copyJfBaseBtn: "📋 Copy /jf URL",
+        copyJfPinnedBtn: "📋 Copy Pinned /jf",
+        stremioPaneTitle: "🧩 Stremio Protocol Apps (Reelo · Vidi · Stremio)",
+        stremioPaneSub: "Install once as an Addon — delivers ready-to-play HTTP video links & real-time bilingual subtitles.",
+        stremioBaseLbl: "Recommended Base Manifest (follows live saved defaults):",
+        stremioPinnedLbl: "Optional Profile-Pinned Manifest URL:",
+        copyStremioBaseBtn: "📋 Copy Base Manifest",
+        copyStremioBtn: "📋 Copy Pinned Manifest",
+        openStremioBtn: "🚀 Open in Stremio",
+        stremioHint: "Use the Base Manifest so future changes saved here update automatically without reinstalling.",
+        unsavedBanner: "● You have unsaved changes — click Save to apply live (no restart needed)",
+        allHealthy: "All setup checks passed — CineBridge is ready to stream!",
+        jumpFix: "Fix →",
+        checking: "Checking...",
+        copiedBase: "✅ Copied Base URL! Future changes saved here apply automatically.",
+        copiedPinned: "✅ Copied Profile-Pinned URL!",
+        saving: "⏳ Validating & applying live to server...",
+        savedDisk: "✅ Saved to /data/bridge-prefs.json & applied immediately (zero restart)!",
+        savedRam: "⚠️ Applied in RAM immediately, but could NOT write to disk (mount /data or fix folder permissions).",
+        testingBackend: "⏳ Testing connection...",
+        testingCatalog: "⏳ Probing catalog manifest...",
+        testingStream: "⏳ Fetching real Inception (tt1375666) streams & subtitles...",
+        resetDone: "↺ Restored last saved server configuration.",
+        statusOk: "OK",
+        statusCooldown: "Cooldown",
       },
       vi: {
-        subtitle: "Cầu nối Stremio & Jellyfin Virtual Server tự host — bộ lọc, đa nguồn & phụ đề song ngữ thời gian thực",
-        sec1: "🎞️ 1. Lọc độ phân giải & Chất lượng",
+        subtitle: "Cầu nối phim tự host đa năng — mọi backend torrent/debrid & kho phim → Jellyfin (/jf) & Stremio Addon",
+        refreshDiag: "↻ Kiểm tra lại trạng thái",
+        secBackend: "🔌 1. Backend phát video & Addon tùy chỉnh / Debrid",
+        bStremioDesc: "Chạy cùng stremio/server (P2P miễn phí, bộ đệm đĩa EngineFS)",
+        bTorrDesc: "Chạy cùng TorrServer MatriX (Go siêu nhẹ, đệm RAM không mòn ổ)",
+        bDebridDesc: "Không cần torrent engine — phát thẳng HTTPS từ Real-Debrid / TorBox",
+        deliveryModeLbl: "Chế độ truyền phát video",
+        modeProxy: "Proxy qua CineBridge (Khuyên dùng — chỉ cần 1 domain HTTPS)",
+        modeDirect: "Link trực tiếp / 307 Redirect (0 băng thông qua server)",
+        stremioUrlLbl: "URL nội bộ Stremio Server",
+        stremioPubLbl: "URL HTTPS công khai Stremio Server (bắt buộc ở chế độ Direct)",
+        torrUrlLbl: "URL nội bộ TorrServer",
+        torrPubLbl: "URL HTTPS công khai TorrServer (bắt buộc ở chế độ Direct)",
+        torrUserLbl: "Tài khoản TorrServer (tùy chọn)",
+        torrPassLbl: "Mật khẩu TorrServer",
+        torrPassSaved: "Mật khẩu TorrServer (đã lưu ✓ — để trống nếu giữ nguyên)",
+        customAddonsLbl: "Link Stremio Addon tùy chỉnh / Debrid (mỗi dòng 1 link)",
+        customAddonsLblDebrid: "Link Debrid Addon (BẮT BUỘC ở chế độ Debrid — mỗi dòng 1 link)",
+        customAddonsHint: "Dán link manifest.json của bất kỳ addon nào (Torrentio Real-Debrid/TorBox, Comet, MediaFusion, AIOStreams). Lưu an toàn trên server — không lộ API key ra URL app khách.",
+        testBackendBtn: "🔌 Kiểm tra kết nối Backend",
+        secCatalog: "🎬 2. Kho phim (Catalog), Metadata & Trải nghiệm App (Không cần restart)",
+        catalogModeLbl: "Nguồn kho phim & thông tin phim",
+        catalogCinemeta: "Cinemeta (Mặc định — Tiếng Anh)",
+        catalogCustom: "Addon Catalog tùy chỉnh (Tiếng Việt TMDB Discover+ / Cyberflix / Anime...)",
+        catalogUrlLbl: "Link manifest.json của Addon kho phim",
+        testCatalogBtn: "🧪 Test kho phim",
+        catalogCustomHint: "Dán link manifest.json của TMDB Discover+ (để lấy tiêu đề, mô tả & thể loại tiếng Việt) hoặc bất kỳ addon catalog Stremio nào. Bấm Lưu là đổi ngay không cần restart!",
+        jfServerNameLbl: "Tên hiển thị máy chủ Jellyfin (trên Swiftfin / Infuse)",
+        skipIntroLbl: "Bật nút Bỏ qua Intro / Credits tự động (TheIntroDB v2)",
+        catalogProxyLbl: "Bật Catalog Proxy cho Stremio Addon (1 link duy nhất cho Reelo/Vidi)",
+        catalogHint: "Áp dụng ngay lập tức cho Jellyfin (/jf) và Stremio Catalog Proxy — tự xóa cache kho phim cũ mà không phải khởi động lại Docker.",
+        secFilters: "🎞️ 3. Lọc độ phân giải, Sắp xếp & Nguồn P2P",
         sortLabel: "Cách sắp xếp ưu tiên",
         sortBalanced: "Cân bằng (Chất lượng + Seeder)",
         sortQuality: "Ưu tiên Chất lượng cao nhất (4K · DV/HDR · Remux)",
         sortSpeed: "Ưu tiên Tốc độ / Nhiều Seeder nhất",
-        sortSize: "Ưu tiên Nhẹ cho 4G/5G (Seeder tốt + Dung lượng nhỏ)",
+        sortSize: "Tối ưu 4G/5G (Đủ seed + Dung lượng gọn)",
         maxGbLabel: "Giới hạn dung lượng tối đa",
         gbUnlimited: "Không giới hạn",
-        gb5: "≤ 5 GB (siêu nhẹ cho 4G)",
-        gb10: "≤ 10 GB (gọn cho 4G/5G)",
-        gb20: "≤ 20 GB (4K mượt)",
-        gb40: "≤ 40 GB (chặn Remux quá nặng)",
-        minSeedsLabel: "Seeder tối thiểu",
-        seeds0: "Tất cả (tự đẩy 0 seed xuống cuối)",
-        maxStreamsLabel: "Số link tối đa hiển thị",
-        noAv1: "Ẩn codec AV1 (cho thiết bị đời cũ)",
-        fbEmpty: "Tự nới lỏng nếu phim không có độ phân giải đã chọn",
-        sec2: "🌐 2. Nguồn Torrent quét song song",
-        sec2Hint: "Bảo vệ bằng Soft-Deadline (không chờ nguồn chậm quá 1.2s sau nguồn đầu) & Circuit Breaker tự ngắt nguồn lỗi để luôn trả link nhanh.",
-        sec3: "💬 3. Phụ đề, Tự bật mặc định & Ghép Song ngữ",
-        langsLabel: "Ngôn ngữ phụ đề ưu tiên (Chính, Phụ)",
-        langsCustomOpt: "Nhập mã ISO 639-2 tùy chỉnh...",
-        customLangsLabel: "Mã ngôn ngữ (cách bởi dấu phẩy, vd: tha,eng)",
-        subModeLabel: "Kiểu nhãn phụ đề (chỉ chữ, không cờ)",
-        subModeHybrid: "Tự chọn theo App (#1 ISO, #2+ hiện chữ & nguồn)",
-        subModeIso: "Chuẩn ISO hoàn toàn (vie, eng, spa...)",
-        subModeLabeled: "Tất cả hiện chữ + thứ tự + nguồn",
-        biModeLabel: "Chiều ghép Song ngữ (ghép ngôn ngữ 1 & 2)",
-        biL2L1: "Ngôn ngữ 2 trên · Ngôn ngữ 1 dưới (vd EN+VI)",
-        biL1L2: "Ngôn ngữ 1 trên · Ngôn ngữ 2 dưới (vd VI+EN)",
-        biBoth: "Cả hai chiều",
-        biOff: "Tắt song ngữ",
-        biAutoLabel: "Tự động bật phụ đề mặc định khi vào phim",
-        biAutoNone: "Không tự bật (chọn tay trong trình phát / theo App)",
-        biAutoVie: "Tự bật đơn ngữ Tiếng Việt (Swiftfin)",
-        biAutoEng: "Tự bật đơn ngữ Tiếng Anh (Swiftfin)",
-        biAutoBi1: "Tự bật Song ngữ (Swiftfin & khi App ưu tiên ngôn ngữ 1)",
-        biAutoBi2: "Tự bật Song ngữ (Swiftfin & khi App ưu tiên ngôn ngữ 2)",
-        biStyleLabel: "Kiểu hiển thị dòng dưới phụ đề Song ngữ",
-        stylePlain: "Tự nhiên (2 dòng cùng kiểu chữ)",
-        styleGold: "Dòng dưới màu vàng nhạt (#FFE082 · khuyên dùng)",
-        styleItalic: "Dòng dưới in nghiêng",
-        styleGoldItalic: "Dòng dưới vàng nhạt + in nghiêng",
+        gb5: "≤ 5 GB (Siêu nhẹ cho 4G)",
+        gb10: "≤ 10 GB (Gọn mượt)",
+        gb20: "≤ 20 GB (4K mượt mà)",
+        gb40: "≤ 40 GB (Loại Remux quá nặng)",
+        minSeedsLabel: "Số Seeder tối thiểu",
+        seeds0: "Tất cả (0-seed tự đẩy xuống cuối)",
+        maxStreamsLabel: "Số link tối đa trả về",
+        noAv1: "Ẩn chuẩn nén AV1 (máy đời cũ)",
+        fbEmpty: "Tự động nới lọc nếu không tìm thấy link nào khớp",
+        secSources: "🌐 Nguồn quét Torrent song song (P2P)",
+        secSourcesHint: "Bảo vệ bởi Soft-Deadline (chờ tối đa 1.2s sau nguồn nhanh nhất) & Circuit Breaker để không bao giờ bị treo.",
+        secSourcesDebridNote: "Đang bật chế độ Debrid: CineBridge gọi thẳng các link Debrid Addon ở mục 1 và bỏ qua nguồn P2P công cộng.",
+        secSubtitles: "💬 4. Phụ đề & Ghép Song ngữ thời gian thực",
+        langsLabel: "Ngôn ngữ phụ đề (Ngôn ngữ 1, Ngôn ngữ 2)",
+        langsCustomOpt: "Tự nhập mã ISO 639-2 khác...",
+        customLangsLabel: "Mã ISO cách nhau bằng dấu phẩy (vd: tha,eng)",
+        subModeLabel: "Kiểu hiển thị nhãn phụ đề",
+        subModeHybrid: "Tối ưu tự chọn theo app (#1 chuẩn ISO, #2+ kèm nguồn)",
+        subModeIso: "Chuẩn ISO thuần (eng, vie, spa...)",
+        subModeLabeled: "Đầy đủ tên nguồn & thứ tự cho mọi bản",
+        biModeLabel: "Chiều ghép phụ đề Song ngữ (cặp ngôn ngữ 1 & 2)",
+        biL2L1: "Dòng trên Ngôn ngữ 2 · Dòng dưới Ngôn ngữ 1 (vd: EN+VI)",
+        biL1L2: "Dòng trên Ngôn ngữ 1 · Dòng dưới Ngôn ngữ 2 (vd: VI+EN)",
+        biBoth: "Tạo cả 2 chiều song ngữ",
+        biOff: "Tắt phụ đề song ngữ",
+        biAutoLabel: "Phụ đề tự bật mặc định khi bấm xem",
+        biAutoNone: "Tắt (tự chọn thủ công / theo cài đặt app)",
+        biStyleLabel: "Kiểu chữ dòng dưới phụ đề Song ngữ",
+        stylePlain: "Chữ trắng thường",
+        styleGold: "Vàng dịu (#FFD966) — Khuyên dùng",
+        styleItalic: "In nghiêng (Italic)",
+        styleGoldItalic: "Vàng dịu + In nghiêng",
         maxSubsLabel: "Số bản phụ đề / ngôn ngữ",
-        prefixLabel: "Nhãn đầu tên link",
-        compactLbl: "Hiển thị tên link gọn 2 dòng",
-        embedLbl: "Nhúng phụ đề trực tiếp vào từng link",
-        sec4: "🚀 4. Lưu mặc định hoặc Cài vào Stremio / Reelo / Vidi",
-        stremioPinnedLbl: "Stremio / Reelo Manifest URL (gắn sẵn cấu hình):",
-        saveBtn: "💾 Lưu làm mặc định (Swiftfin & Reelo)",
-        copyStremioBtn: "📋 Copy Manifest URL",
-        openStremioBtn: "⚡ Mở trong Stremio",
-        testBtn: "🧪 Test thử (Inception)",
-        resetBtn: "↺ Mặc định",
-        sec4Hint: "Bấm <strong>Lưu làm mặc định</strong> để áp dụng ngay cho link gốc <code>/jf</code> (Swiftfin) &amp; Reelo mà <strong>không cần gắn lại Server</strong>.",
-        sec5: "📺 5. Kết nối Swiftfin / Streamyfin / Infuse (Jellyfin API)",
-        jfBaseLbl: "URL Server gốc khuyên dùng (tự cập nhật theo nút Lưu mặc định):",
-        jfPinnedLbl: "Hoặc URL khóa cấu hình riêng (vd tạo thêm hồ sơ 4G ≤5GB):",
-        copyJfBaseBtn: "📋 Copy URL /jf gốc (Khuyên dùng)",
-        copyJfPinnedBtn: "📋 Copy URL /jf/cfg khóa cấu hình",
-        jfHintHtml: (u) => \`Mở <strong>Swiftfin</strong> (hoặc Streamyfin / Infuse Direct Mode) → <strong>Add Server</strong> → dán URL trên.<br />• <strong>Username:</strong> <code>\${u}</code> &nbsp;|&nbsp; <strong>Password:</strong> <code>SECRET_TOKEN</code> của bạn (hoặc <code>JELLYFIN_PASSWORD</code>).\`,
-        savedDisk: "✅ Đã lưu cấu hình mặc định xuống ổ đĩa! Swiftfin (/jf) và Reelo áp dụng ngay lập tức.",
-        savedRam: "✅ Đã áp dụng tạm vào RAM! Gắn volume /data có quyền ghi để giữ qua các lần restart.",
-        savedErr: (e) => \`⚠️ Đã áp dụng tạm vào RAM nhưng KHÔNG ghi được xuống /data (\${e}). Hãy cấp quyền ghi cho UID 1000 hoặc đặt user: "1026:100" trong Compose.\`,
-        copiedManifest: "✅ Đã copy Manifest URL!",
-        copiedJf: "✅ Đã copy Jellyfin Server URL! Dán vào Swiftfin / Streamyfin → Add Server.",
-        copyFail: "Hãy copy thủ công đường dẫn trong khung trên.",
-        testing: "⏳ Đang quét thử nguồn phát & phụ đề cho <strong>Inception (tt1375666)</strong>...",
-        testedOk: (ms, sc, subc) => \`✅ Xong trong <strong>\${ms}ms</strong> — Trả về <strong>\${sc} link</strong> &amp; <strong>\${subc} phụ đề</strong> (6 link đầu):\`,
+        prefixLabel: "Tiền tố tên link",
+        compactLbl: "Hiển thị 2 dòng gọn đẹp cho di động",
+        embedLbl: "Nhúng sẵn phụ đề vào từng link phim",
+        secSave: "💾 5. Lưu cấu hình lên Server (Áp dụng ngay — Không cần restart)",
+        saveBtn: "💾 Lưu cấu hình (Áp dụng ngay)",
+        testBtn: "🧪 Test thực tế phim Inception",
+        resetBtn: "↺ Hoàn tác",
+        saveHint: "Lưu toàn bộ Backend, Kho phim, Bộ lọc & Phụ đề xuống /data/bridge-prefs.json và áp dụng ngay lập tức cho mọi app mà không cần restart Docker.",
+        secConnect: "📱 6. Kết nối ứng dụng xem phim",
+        jfPaneTitle: "📺 App chuẩn Jellyfin (Swiftfin · Streamyfin · Infuse)",
+        jfPaneSub: "Giao diện chuẩn như Netflix: kho phim, ảnh diễn viên, Xem tiếp, Skip Intro, phụ đề song ngữ & phát HTTP trực tiếp.",
+        jfBaseLbl: "Link chuẩn khuyên dùng (tự cập nhật theo cấu hình lưu ở trang này):",
+        jfPinnedLbl: "Link ghim bộ lọc riêng (tùy chọn cho 4G/5G ≤5GB):",
+        copyJfBaseBtn: "📋 Copy link /jf chuẩn",
+        copyJfPinnedBtn: "📋 Copy link /jf ghim",
+        stremioPaneTitle: "🧩 App chuẩn Stremio Addon (Reelo · Vidi · Stremio)",
+        stremioPaneSub: "Cài 1 lần như Addon — tự động trả về link HTTP sẵn xem kèm phụ đề song ngữ.",
+        stremioBaseLbl: "Link Manifest chuẩn (tự cập nhật khi bấm Lưu ở trang này):",
+        stremioPinnedLbl: "Link Manifest ghim cấu hình riêng:",
+        copyStremioBaseBtn: "📋 Copy Manifest chuẩn",
+        copyStremioBtn: "📋 Copy Manifest ghim",
+        openStremioBtn: "🚀 Mở trong Stremio",
+        stremioHint: "Nên dùng Link Manifest chuẩn để sau này đổi cấu hình trên web là app tự nhận luôn, không phải cài lại.",
+        unsavedBanner: "● Bạn có thay đổi chưa lưu — bấm Lưu để áp dụng ngay (không cần restart)",
+        allHealthy: "Tất cả kiểm tra đều ổn — CineBridge đã sẵn sàng phát phim!",
+        jumpFix: "Đi tới sửa →",
+        checking: "Đang kiểm tra...",
+        copiedBase: "✅ Đã copy link chuẩn! Mọi chỉnh sửa lưu ở trang này sẽ tự áp dụng.",
+        copiedPinned: "✅ Đã copy link ghim cấu hình riêng!",
+        saving: "⏳ Đang kiểm tra hợp lệ & lưu cấu hình trực tiếp lên server...",
+        savedDisk: "✅ Đã lưu bền vững vào /data/bridge-prefs.json và áp dụng ngay (không cần restart)!",
+        savedRam: "⚠️ Đã áp dụng ngay trong RAM nhưng CHƯA ghi được ra ổ đĩa (cần mount /data hoặc cấp quyền ghi).",
+        testingBackend: "⏳ Đang kiểm tra kết nối backend...",
+        testingCatalog: "⏳ Đang đọc manifest kho phim...",
+        testingStream: "⏳ Đang gọi thử phim Inception (tt1375666) thực tế...",
+        resetDone: "↺ Đã hoàn tác về cấu hình đang chạy trên server.",
+        statusOk: "Sẵn sàng",
+        statusCooldown: "Tạm nghỉ",
       },
     };
 
     let currentLang = (() => {
       try {
-        const saved = localStorage.getItem("cb_ui_lang");
+        const saved = localStorage.getItem("cinebridge_ui_lang");
         if (saved === "en" || saved === "vi") return saved;
       } catch {}
       return (navigator.language || "").toLowerCase().startsWith("vi") ? "vi" : "en";
     })();
 
-    function renderProviders() {
-      const el = document.getElementById("providerList");
-      const checkedSet = new Set(
-        el.children.length
-          ? [...el.querySelectorAll('input[name="src"]:checked')].map((i) => i.value)
-          : p.sources
-      );
-      el.innerHTML = "";
-      STATE.providers.forEach((prov) => {
-        const lbl = document.createElement("label");
-        lbl.className = "provider";
-        const checked = checkedSet.has(prov.id) ? "checked" : "";
-        const desc = currentLang === "vi" ? prov.descriptionVi : prov.description;
-        lbl.innerHTML = \`<input type="checkbox" name="src" value="\${prov.id}" \${checked} />
-          <div><strong>\${prov.label}</strong><span>\${desc}</span></div>\`;
-        lbl.querySelector("input").addEventListener("change", updateUrls);
-        el.appendChild(lbl);
+    let lastServerDiag = STATE.initialDiagnostics || null;
+    let isDirty = false;
+    let savedSnapshot = "";
+
+    function t(key) {
+      return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+    }
+
+    function escapeDom(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function shortLang(code) {
+      const c = String(code || "").toLowerCase().trim();
+      return ISO_SHORT[c] || c.toUpperCase();
+    }
+
+    function getSelectedBackend() {
+      const checked = document.querySelector('#backendSelector input[name="streamBackend"]:checked');
+      return checked ? checked.value : "stremio";
+    }
+
+    function getSelectedSubLangs() {
+      const sel = document.getElementById("subLangs").value;
+      const raw = sel === "custom" ? document.getElementById("customLangsInput").value : sel;
+      const list = raw
+        .toLowerCase()
+        .split(/[\\s,;]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^[a-z]{2,3}$/.test(s));
+      return list.length > 0 ? [...new Set(list)] : ["eng"];
+    }
+
+    function rebuildAutoSubDropdown(preferredValue = null) {
+      const sel = document.getElementById("bilingualAuto");
+      const currentVal = preferredValue !== null ? preferredValue : sel.value;
+      const langs = getSelectedSubLangs();
+      const l1 = langs[0] || "eng";
+      const l2 = langs[1] || "";
+      const s1 = shortLang(l1);
+      const s2 = l2 ? shortLang(l2) : "";
+
+      const opts = [{ val: "none", text: t("biAutoNone") }];
+      opts.push({
+        val: l1,
+        text:
+          currentLang === "vi"
+            ? \`Tự chọn phụ đề đơn \${s1} (\${l1.toUpperCase()})\`
+            : \`Auto-select Monolingual \${s1} (\${l1.toUpperCase()})\`,
+      });
+      if (l2) {
+        opts.push({
+          val: l2,
+          text:
+            currentLang === "vi"
+              ? \`Tự chọn phụ đề đơn \${s2} (\${l2.toUpperCase()})\`
+              : \`Auto-select Monolingual \${s2} (\${l2.toUpperCase()})\`,
+        });
+        opts.push({
+          val: "bi-l2",
+          text:
+            currentLang === "vi"
+              ? \`Tự chọn Song ngữ \${s2}+\${s1} (dòng trên \${s2})\`
+              : \`Auto-select Bilingual \${s2}+\${s1} (\${s2} Top)\`,
+        });
+        opts.push({
+          val: "bi-l1",
+          text:
+            currentLang === "vi"
+              ? \`Tự chọn Song ngữ \${s1}+\${s2} (dòng trên \${s1})\`
+              : \`Auto-select Bilingual \${s1}+\${s2} (\${s1} Top)\`,
+        });
+      }
+
+      // Preserve legacy/custom value if not in options
+      const normalizedCur =
+        currentVal === "en" ? "bi-l2" : currentVal === "vi" ? "bi-l1" : currentVal || "none";
+      if (normalizedCur && !opts.some((o) => o.val === normalizedCur)) {
+        opts.push({ val: normalizedCur, text: \`Custom (\${normalizedCur.toUpperCase()})\` });
+      }
+
+      sel.innerHTML = "";
+      for (const o of opts) {
+        const el = document.createElement("option");
+        el.value = o.val;
+        el.textContent = o.text;
+        sel.appendChild(el);
+      }
+      sel.value = opts.some((o) => o.val === normalizedCur) ? normalizedCur : "none";
+    }
+
+    function updateBackendVisibility() {
+      const backend = getSelectedBackend();
+      const mode = document.getElementById("streamMode").value;
+
+      document.querySelectorAll("#backendSelector .backend-opt").forEach((el) => {
+        el.classList.toggle("active", el.dataset.backend === backend);
+      });
+
+      document.getElementById("wrapStremioInternal").style.display = backend === "stremio" ? "flex" : "none";
+      document.getElementById("wrapStremioPublic").style.display =
+        backend === "stremio" && mode === "direct" ? "flex" : "none";
+
+      document.getElementById("wrapTorrUrl").style.display = backend === "torrserver" ? "flex" : "none";
+      document.getElementById("wrapTorrPublic").style.display =
+        backend === "torrserver" && mode === "direct" ? "flex" : "none";
+      document.getElementById("wrapTorrUser").style.display = backend === "torrserver" ? "flex" : "none";
+      document.getElementById("wrapTorrPass").style.display = backend === "torrserver" ? "flex" : "none";
+
+      document.getElementById("customAddonsLbl").textContent =
+        backend === "debrid" ? t("customAddonsLblDebrid") : t("customAddonsLbl");
+
+      const providerList = document.getElementById("providerList");
+      const customLines = parseAddonLines();
+      const dimP2p = backend === "debrid" && customLines.length > 0;
+      providerList.classList.toggle("dimmed", dimP2p);
+      document.getElementById("sourcesHint").textContent = dimP2p
+        ? t("secSourcesDebridNote")
+        : t("secSourcesHint");
+    }
+
+    function updateCatalogVisibility() {
+      const mode = document.getElementById("catalogMode").value;
+      document.getElementById("customCatalogWrap").style.display = mode === "custom" ? "block" : "none";
+    }
+
+    function parseAddonLines() {
+      return document
+        .getElementById("torrentAddons")
+        .value.split(/[\\r\\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function collectServerSettings() {
+      const backend = getSelectedBackend();
+      const catalogMode = document.getElementById("catalogMode").value;
+      const customCatUrl = document.getElementById("jellyfinCatalogUrl").value.trim();
+      const payload = {
+        streamBackend: backend,
+        streamMode: document.getElementById("streamMode").value,
+        stremioInternalUrl: document.getElementById("stremioInternalUrl").value.trim(),
+        stremioPublicUrl: document.getElementById("stremioPublicUrl").value.trim(),
+        torrserverUrl: document.getElementById("torrserverUrl").value.trim(),
+        torrserverPublicUrl: document.getElementById("torrserverPublicUrl").value.trim(),
+        torrserverUsername: document.getElementById("torrserverUsername").value.trim(),
+        torrentAddons: parseAddonLines(),
+        jellyfinCatalogUrl:
+          catalogMode === "custom" && customCatUrl ? customCatUrl : STATE.defaultCinemetaUrl,
+        enableCatalogProxy: document.getElementById("enableCatalogProxy").checked,
+        enableSkipIntro: document.getElementById("enableSkipIntro").checked,
+        jellyfinServerName: document.getElementById("jellyfinServerName").value.trim(),
+      };
+      const passVal = document.getElementById("torrserverPassword").value;
+      if (passVal) payload.torrserverPassword = passVal;
+      return payload;
+    }
+
+    function buildCfgSegment() {
+      const res = [...document.querySelectorAll("#resChips input:checked")].map((i) => i.value);
+      const src = [...document.querySelectorAll("#providerList input:checked")].map((i) => i.value);
+      const sort = document.getElementById("sortBy").value;
+      const maxGb = document.getElementById("maxSizeGb").value;
+      const minSeeds = document.getElementById("minSeeders").value;
+      const max = document.getElementById("maxStreams").value;
+      const noAv1 = document.getElementById("excludeAv1").checked ? "1" : "0";
+      const fb = document.getElementById("fallbackOnEmpty").checked ? "1" : "0";
+      const langs = getSelectedSubLangs().join(",");
+      const subMode = document.getElementById("subLabelMode").value;
+      const bi = document.getElementById("bilingualMode").value;
+      const biAuto = document.getElementById("bilingualAuto").value || "none";
+      const biStyle = document.getElementById("bilingualStyle").value;
+      const maxSubs = document.getElementById("maxSubsPerLang").value;
+      const embedSubs = document.getElementById("embedSubtitles").checked ? "1" : "0";
+      const compact = document.getElementById("compactFormat").checked ? "1" : "0";
+      const prefix = document.getElementById("streamNamePrefix").value.trim();
+
+      const parts = [
+        \`res=\${res.join(",") || "4k,1080p,720p,480p"}\`,
+        \`sort=\${sort}\`,
+        \`maxGb=\${maxGb}\`,
+        \`minSeeds=\${minSeeds}\`,
+        \`max=\${max}\`,
+        \`noAv1=\${noAv1}\`,
+        \`fb=\${fb}\`,
+        \`src=\${src.join(",") || "torrentio"}\`,
+        \`langs=\${langs}\`,
+        \`subMode=\${subMode}\`,
+        \`bi=\${bi}\`,
+        \`biAuto=\${biAuto}\`,
+        \`biStyle=\${biStyle}\`,
+        \`maxSubs=\${maxSubs}\`,
+        \`embedSubs=\${embedSubs}\`,
+        \`compact=\${compact}\`,
+      ];
+      if (prefix && prefix !== "[CB]") {
+        parts.push(\`prefix=\${encodeURIComponent(prefix)}\`);
+      }
+      return "cfg:" + parts.join(";");
+    }
+
+    function computeClientSideIssues() {
+      const issues = [];
+      const ss = collectServerSettings();
+      const res = [...document.querySelectorAll("#resChips input:checked")];
+      const src = [...document.querySelectorAll("#providerList input:checked")];
+      const langs = getSelectedSubLangs();
+      const biMode = document.getElementById("bilingualMode").value;
+      const biAuto = document.getElementById("bilingualAuto").value;
+
+      if (ss.streamBackend === "debrid" && ss.torrentAddons.length === 0) {
+        issues.push({
+          id: "debrid_missing_addon",
+          level: "error",
+          target: "card-backend",
+          en: "Debrid mode requires at least 1 Debrid Stremio addon URL (e.g. Torrentio Real-Debrid/TorBox, Comet, MediaFusion).",
+          vi: "Chế độ Debrid cần dán ít nhất 1 link Debrid Addon (vd Torrentio Real-Debrid/TorBox, Comet, MediaFusion) ở mục 1.",
+        });
+      }
+      if (ss.streamMode === "direct" && ss.streamBackend === "stremio" && !ss.stremioPublicUrl) {
+        issues.push({
+          id: "direct_missing_public_url",
+          level: "error",
+          target: "card-backend",
+          en: "Direct mode with Stremio Server requires a Public HTTPS URL (or switch Delivery Mode to Proxy).",
+          vi: "Chế độ phát Direct với Stremio Server bắt buộc có URL HTTPS công khai (hoặc đổi lại chế độ Proxy).",
+        });
+      }
+      if (ss.streamMode === "direct" && ss.streamBackend === "torrserver" && !ss.torrserverPublicUrl) {
+        issues.push({
+          id: "direct_missing_public_url",
+          level: "error",
+          target: "card-backend",
+          en: "Direct mode with TorrServer requires a Public HTTPS URL (or switch Delivery Mode to Proxy).",
+          vi: "Chế độ phát Direct với TorrServer bắt buộc có URL HTTPS công khai (hoặc đổi lại chế độ Proxy).",
+        });
+      }
+      if (document.getElementById("catalogMode").value === "custom" && !document.getElementById("jellyfinCatalogUrl").value.trim()) {
+        issues.push({
+          id: "catalog_custom_empty",
+          level: "warn",
+          target: "card-catalog",
+          en: "Custom Catalog mode is selected, but the Catalog Addon URL is empty — CineBridge will fall back to Cinemeta (English).",
+          vi: "Bạn đang chọn Kho phim tùy chỉnh nhưng chưa dán link manifest.json — CineBridge sẽ tạm dùng Cinemeta (tiếng Anh).",
+        });
+      }
+      if (res.length === 0) {
+        issues.push({
+          id: "no_res_selected",
+          level: "warn",
+          target: "card-filters",
+          en: "No video resolutions selected — select at least 1 resolution (e.g. 1080p, 4K).",
+          vi: "Chưa chọn độ phân giải nào — hãy chọn ít nhất 1 mức (vd 1080p, 4K).",
+        });
+      }
+      if (ss.streamBackend !== "debrid" && src.length === 0 && ss.torrentAddons.length === 0) {
+        issues.push({
+          id: "no_sources_selected",
+          level: "error",
+          target: "card-sources",
+          en: "No stream sources enabled. Tick at least 1 P2P scraper or add a Custom Addon URL.",
+          vi: "Chưa bật nguồn tìm phim nào. Hãy tick ít nhất 1 nguồn P2P hoặc thêm link Custom Addon.",
+        });
+      }
+      if (biMode !== "off" && langs.length < 2) {
+        issues.push({
+          id: "bilingual_single_lang",
+          level: "warn",
+          target: "card-subtitles",
+          en: \`Bilingual merge is enabled, but only 1 subtitle language (\${langs[0]}) is selected. Choose 2 languages (e.g. vie,eng or spa,eng).\`,
+          vi: \`Đang bật phụ đề song ngữ nhưng mới chọn 1 ngôn ngữ (\${langs[0]}). Hãy chọn cặp 2 ngôn ngữ (vd vie,eng) để ghép song ngữ.\`,
+        });
+      }
+      if (
+        biAuto &&
+        biAuto !== "none" &&
+        biAuto !== "bi-l1" &&
+        biAuto !== "bi-l2" &&
+        !langs.includes(biAuto)
+      ) {
+        issues.push({
+          id: "auto_sub_mismatch",
+          level: "warn",
+          target: "card-subtitles",
+          en: \`Auto-select subtitle (\${biAuto.toUpperCase()}) is not in your selected Subtitle Languages.\`,
+          vi: \`Phụ đề tự bật (\${biAuto.toUpperCase()}) không nằm trong danh sách ngôn ngữ phụ đề đã chọn.\`,
+        });
+      }
+      return issues;
+    }
+
+    function renderStatusPills(diag) {
+      const pillB = document.getElementById("pillBackend");
+      const pillC = document.getElementById("pillCatalog");
+      const pillS = document.getElementById("pillStorage");
+      if (!diag || !diag.status) return;
+
+      const b = diag.status.backend || {};
+      const bName = b.type === "torrserver" ? "TorrServer" : b.type === "debrid" ? "Debrid" : "Stremio Server";
+      pillB.className = "pill " + (b.reachable ? "ok" : "error");
+      document.getElementById("pillBackendText").textContent = b.reachable
+        ? \`\${bName}: \${b.detail || "OK"}\${b.latencyMs ? \` (\${b.latencyMs}ms)\` : ""}\`
+        : \`\${bName}: \${b.error || (currentLang === "vi" ? "Không kết nối được" : "Unreachable")}\`;
+
+      const c = diag.status.catalog || {};
+      pillC.className = "pill " + (c.reachable ? "ok" : "warn");
+      document.getElementById("pillCatalogText").textContent = c.reachable
+        ? \`Catalog: \${c.name || (c.isDefault ? "Cinemeta" : "Custom")}\${c.catalogCount ? \` (\${c.catalogCount})\` : ""}\`
+        : \`Catalog: \${currentLang === "vi" ? "Lỗi (dùng dự phòng)" : "Fallback Cinemeta"}\`;
+
+      const s = diag.status.storage || {};
+      if (!s.configured) {
+        pillS.className = "pill warn";
+        document.getElementById("pillStorageText").textContent =
+          currentLang === "vi" ? "Lưu trữ: Chỉ RAM (chưa mount /data)" : "Storage: RAM only (/data unmounted)";
+      } else if (!s.writable) {
+        pillS.className = "pill error";
+        document.getElementById("pillStorageText").textContent =
+          currentLang === "vi" ? "Lưu trữ: Lỗi quyền ghi /data" : "Storage: /data not writable";
+      } else {
+        pillS.className = "pill ok";
+        document.getElementById("pillStorageText").textContent =
+          currentLang === "vi" ? "Lưu trữ: /data bền vững" : "Storage: /data persistent";
+      }
+    }
+
+    function renderDiagnosticsPanel() {
+      const panel = document.getElementById("diagPanel");
+      const clientIssues = computeClientSideIssues();
+      const clientIds = new Set(clientIssues.map((i) => i.id));
+      const serverIssues = (lastServerDiag?.issues || []).filter((i) => {
+        // Avoid duplicating issues now evaluated live by form controls
+        if (clientIds.has(i.id)) return false;
+        if (
+          ["debrid_missing_addon", "direct_missing_public_url", "no_sources_selected", "bilingual_single_lang", "auto_sub_mismatch"].includes(
+            i.id
+          )
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      const merged = [...clientIssues, ...serverIssues];
+      const weight = { error: 0, warn: 1, info: 2 };
+      merged.sort((a, b) => (weight[a.level] ?? 9) - (weight[b.level] ?? 9));
+
+      const hasProblems = merged.some((i) => i.level === "error" || i.level === "warn");
+      panel.innerHTML = "";
+
+      if (!hasProblems) {
+        const okEl = document.createElement("div");
+        okEl.className = "diag-item ok";
+        okEl.innerHTML = \`<div class="diag-body"><span class="diag-icon">✅</span><span>\${escapeDom(t("allHealthy"))}</span></div>\`;
+        panel.appendChild(okEl);
+      }
+
+      for (const item of merged) {
+        const icon = item.level === "error" ? "🔴" : item.level === "warn" ? "🟡" : "💡";
+        const msg = currentLang === "vi" ? item.vi || item.en : item.en || item.vi;
+        const row = document.createElement("div");
+        row.className = \`diag-item \${item.level}\`;
+        const jumpBtn = item.target
+          ? \`<button type="button" class="diag-jump" data-jump="\${escapeDom(item.target)}">\${escapeDom(t("jumpFix"))}</button>\`
+          : "";
+        row.innerHTML = \`<div class="diag-body"><span class="diag-icon">\${icon}</span><span>\${escapeDom(msg)}</span></div>\${jumpBtn}\`;
+        panel.appendChild(row);
+      }
+
+      panel.querySelectorAll("[data-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const el = document.getElementById(btn.dataset.jump);
+          if (!el) return;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.add("highlight");
+          setTimeout(() => el.classList.remove("highlight"), 1800);
+        });
       });
     }
 
-    function applyI18n() {
-      const dict = I18N[currentLang] || I18N.en;
+    function computeSnapshot() {
+      return JSON.stringify({ cfg: buildCfgSegment(), ss: collectServerSettings() });
+    }
+
+    function updateDirtyState() {
+      const cur = computeSnapshot();
+      isDirty = Boolean(savedSnapshot && cur !== savedSnapshot);
+      document.getElementById("stickyBar").classList.toggle("visible", isDirty);
+    }
+
+    function updateUrls() {
+      const cfg = buildCfgSegment();
+      const baseManifest = \`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/manifest.json\`;
+      const pinnedManifest = \`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/\${cfg}/manifest.json\`;
+
+      document.getElementById("manifestBaseUrlBox").textContent = baseManifest;
+      document.getElementById("manifestUrlBox").textContent = pinnedManifest;
+      document.getElementById("stremioInstallBtn").href =
+        "stremio://" + baseManifest.replace(/^https?:\\/\\//, "");
+
+      if (STATE.jellyfinEnabled) {
+        const jfBase = \`\${STATE.addonPublicBase}/jf\`;
+        const jfPinned = \`\${STATE.addonPublicBase}/jf/\${cfg}\`;
+        document.getElementById("jfBaseUrlBox").textContent = jfBase;
+        document.getElementById("jfUrlBox").textContent = jfPinned;
+        const passText = STATE.jellyfinCustomPassword
+          ? currentLang === "vi"
+            ? "Mật khẩu JELLYFIN_PASSWORD"
+            : "your JELLYFIN_PASSWORD"
+          : currentLang === "vi"
+            ? "SECRET_TOKEN của bạn"
+            : "your SECRET_TOKEN";
+        document.getElementById("jfHint").textContent =
+          currentLang === "vi"
+            ? \`Đăng nhập — Username: \${STATE.jellyfinUsername} · Password: \${passText}\`
+            : \`Login — Username: \${STATE.jellyfinUsername} · Password: \${passText}\`;
+      } else {
+        document.getElementById("jfPane").style.display = "none";
+      }
+
+      document.querySelectorAll("#resChips .chip").forEach((chip) => {
+        chip.classList.toggle("active", chip.querySelector("input").checked);
+      });
+
+      const ss = collectServerSettings();
+      document.getElementById("headerBadge").textContent = \`v\${STATE.appVersion} · \${ss.streamBackend} · \${ss.streamMode}\`;
+      updateBackendVisibility();
+      updateCatalogVisibility();
+      renderDiagnosticsPanel();
+      updateDirtyState();
+    }
+
+    function renderProviders() {
+      const list = document.getElementById("providerList");
+      const currentChecked = new Set(
+        list.children.length > 0
+          ? [...list.querySelectorAll("input:checked")].map((i) => i.value)
+          : p.sources || ["torrentio", "stremthru", "torrentsdb"]
+      );
+      list.innerHTML = "";
+      for (const prov of STATE.providers) {
+        const el = document.createElement("label");
+        el.className = "provider";
+        const checked = currentChecked.has(prov.id) ? "checked" : "";
+        const stClass = prov.healthState === "open" ? "st-warn" : "st-ok";
+        const stLabel = prov.healthState === "open" ? t("statusCooldown") : t("statusOk");
+        const desc = currentLang === "vi" ? prov.descriptionVi : prov.description;
+        el.innerHTML = \`
+          <div class="provider-left">
+            <input type="checkbox" value="\${escapeDom(prov.id)}" \${checked} />
+            <div>
+              <div class="provider-name">\${escapeDom(prov.label)}</div>
+              <div class="provider-desc">\${escapeDom(desc)}</div>
+            </div>
+          </div>
+          <span class="status-dot \${stClass}">\${stLabel}</span>
+        \`;
+        el.querySelector("input").addEventListener("change", updateUrls);
+        list.appendChild(el);
+      }
+    }
+
+    function applyTranslations() {
       document.documentElement.lang = currentLang;
       document.getElementById("langEnBtn").classList.toggle("active", currentLang === "en");
       document.getElementById("langViBtn").classList.toggle("active", currentLang === "vi");
       document.querySelectorAll("[data-i18n]").forEach((el) => {
         const key = el.getAttribute("data-i18n");
-        if (dict[key] !== undefined) {
-          if (key.endsWith("Hint")) el.innerHTML = dict[key];
-          else el.textContent = dict[key];
+        if (key && I18N[currentLang][key] !== undefined) {
+          el.textContent = I18N[currentLang][key];
         }
       });
-      document.getElementById("jfHint").innerHTML = dict.jfHintHtml(STATE.jellyfinUsername || "admin");
+      if (srv.hasTorrserverPassword) {
+        document.getElementById("torrPassLblSpan").textContent = t("torrPassSaved");
+      }
       renderProviders();
-    }
-
-    document.getElementById("langEnBtn").addEventListener("click", () => {
-      currentLang = "en";
-      try { localStorage.setItem("cb_ui_lang", "en"); } catch {}
-      applyI18n();
-    });
-    document.getElementById("langViBtn").addEventListener("click", () => {
-      currentLang = "vi";
-      try { localStorage.setItem("cb_ui_lang", "vi"); } catch {}
-      applyI18n();
-    });
-
-    // Hydrate form inputs
-    document.querySelectorAll("#resChips input").forEach((el) => {
-      el.checked = p.resolutions.includes(el.value);
-      el.parentElement.classList.toggle("active", el.checked);
-    });
-    document.getElementById("sortBy").value = p.sortBy;
-    document.getElementById("maxSizeGb").value = String(p.maxSizeGb || 0);
-    document.getElementById("minSeeders").value = String(p.minSeeders || 0);
-    document.getElementById("maxStreams").value = String(p.maxStreams || 30);
-    document.getElementById("excludeAv1").checked = Boolean(p.excludeAv1);
-    document.getElementById("fallbackOnEmpty").checked = p.fallbackOnEmpty !== false;
-
-    const langVal = (p.subLangs || ["eng"]).join(",");
-    const langSel = document.getElementById("subLangs");
-    const customWrap = document.getElementById("customLangsWrap");
-    const customInput = document.getElementById("customLangsInput");
-    if ([...langSel.options].some((o) => o.value === langVal)) {
-      langSel.value = langVal;
-    } else {
-      langSel.value = "custom";
-      customWrap.style.display = "flex";
-      customInput.value = langVal;
-    }
-    langSel.addEventListener("change", () => {
-      customWrap.style.display = langSel.value === "custom" ? "flex" : "none";
+      rebuildAutoSubDropdown();
+      renderStatusPills(lastServerDiag);
       updateUrls();
-    });
-
-    document.getElementById("subLabelMode").value = p.subLabelMode || "hybrid";
-    const normBiMode = p.bilingualMode === "en-vi" ? "l2-l1" : p.bilingualMode === "vi-en" ? "l1-l2" : (p.bilingualMode || "l2-l1");
-    document.getElementById("bilingualMode").value = normBiMode;
-    const normBiAuto = p.bilingualAuto === "vi" ? "bi-l1" : p.bilingualAuto === "en" ? "bi-l2" : (p.bilingualAuto || "none");
-    const biAutoEl = document.getElementById("bilingualAuto");
-    if ([...biAutoEl.options].some((o) => o.value === normBiAuto)) biAutoEl.value = normBiAuto;
-    document.getElementById("bilingualStyle").value = p.bilingualStyle || "plain";
-    document.getElementById("maxSubsPerLang").value = String(p.maxSubsPerLang || 6);
-    document.getElementById("streamNamePrefix").value = p.streamNamePrefix || "";
-    document.getElementById("compactFormat").checked = p.compactFormat !== false;
-    document.getElementById("embedSubtitles").checked = p.embedSubtitles !== false;
-
-    function getActiveLangsValue() {
-      if (langSel.value === "custom") {
-        const cleaned = customInput.value.toLowerCase().replace(/[^a-z,]/g, "").replace(/,+/g, ",").replace(/^,|,$/g, "");
-        return cleaned || "eng";
-      }
-      return langSel.value;
     }
 
-    function buildConfigSegment() {
-      const res = [...document.querySelectorAll("#resChips input:checked")].map((i) => i.value);
-      const src = [...document.querySelectorAll('input[name="src"]:checked')].map((i) => i.value);
-      const parts = [
-        "res=" + (res.length ? res.join(",") : "4k,1080p,720p,480p"),
-        "sort=" + document.getElementById("sortBy").value,
-        "maxGb=" + document.getElementById("maxSizeGb").value,
-        "minSeeds=" + document.getElementById("minSeeders").value,
-        "max=" + document.getElementById("maxStreams").value,
-        "noAv1=" + (document.getElementById("excludeAv1").checked ? "1" : "0"),
-        "fb=" + (document.getElementById("fallbackOnEmpty").checked ? "1" : "0"),
-        "src=" + (src.length ? src.join(",") : "torrentio"),
-        "langs=" + getActiveLangsValue(),
-        "subMode=" + document.getElementById("subLabelMode").value,
-        "bi=" + document.getElementById("bilingualMode").value,
-        "biAuto=" + document.getElementById("bilingualAuto").value,
-        "biStyle=" + document.getElementById("bilingualStyle").value,
-        "maxSubs=" + document.getElementById("maxSubsPerLang").value,
-        "embedSubs=" + (document.getElementById("embedSubtitles").checked ? "1" : "0"),
-        "compact=" + (document.getElementById("compactFormat").checked ? "1" : "0"),
-      ];
-      const prefix = document.getElementById("streamNamePrefix").value.replace(/[;=]/g, "").trim();
-      if (prefix) {
-        parts.push("prefix=" + encodeURIComponent(prefix));
-      }
-      return "cfg:" + parts.join(";");
-    }
-
-    function updateUrls() {
-      document.querySelectorAll("#resChips input").forEach((el) => {
-        el.parentElement.classList.toggle("active", el.checked);
+    function setFormFromState(prefsObj, serverObj) {
+      // Backend & Server settings
+      const bVal = serverObj.streamBackend || "stremio";
+      document.querySelectorAll('#backendSelector input[name="streamBackend"]').forEach((r) => {
+        r.checked = r.value === bVal;
       });
-      const seg = buildConfigSegment();
-      const basePath = \`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/\${seg}\`;
-      const manifestUrl = \`\${basePath}/manifest.json\`;
-      document.getElementById("manifestUrlBox").textContent = manifestUrl;
-      document.getElementById("stremioInstallBtn").href = manifestUrl.replace(/^https?:\\/\\//, "stremio://");
-      if (STATE.enableJellyfinApi) {
-        document.getElementById("jfCard").style.display = "block";
-        document.getElementById("jfBaseUrlBox").textContent = \`\${STATE.addonPublicBase}/jf\`;
-        document.getElementById("jfUrlBox").textContent = \`\${STATE.addonPublicBase}/jf/\${seg}\`;
+      document.getElementById("streamMode").value = serverObj.streamMode || "proxy";
+      document.getElementById("stremioInternalUrl").value = serverObj.stremioInternalUrl || "";
+      document.getElementById("stremioPublicUrl").value = serverObj.stremioPublicUrl || "";
+      document.getElementById("torrserverUrl").value = serverObj.torrserverUrl || "";
+      document.getElementById("torrserverPublicUrl").value = serverObj.torrserverPublicUrl || "";
+      document.getElementById("torrserverUsername").value = serverObj.torrserverUsername || "";
+      document.getElementById("torrserverPassword").value = "";
+      document.getElementById("torrentAddons").value = (serverObj.torrentAddons || []).join("\\n");
+
+      const catUrl = serverObj.jellyfinCatalogUrl || STATE.defaultCinemetaUrl;
+      const isDefaultCat = catUrl === STATE.defaultCinemetaUrl;
+      document.getElementById("catalogMode").value = isDefaultCat ? "cinemeta" : "custom";
+      document.getElementById("jellyfinCatalogUrl").value = isDefaultCat ? "" : catUrl;
+      document.getElementById("jellyfinServerName").value = serverObj.jellyfinServerName || "";
+      document.getElementById("enableSkipIntro").checked = serverObj.enableSkipIntro !== false;
+      document.getElementById("enableCatalogProxy").checked = Boolean(serverObj.enableCatalogProxy);
+
+      // Filters & Subtitles
+      const resSet = new Set(prefsObj.resolutions || ["4k", "1080p", "720p", "480p"]);
+      document.querySelectorAll("#resChips input").forEach((inp) => {
+        inp.checked = resSet.has(inp.value);
+      });
+      document.getElementById("sortBy").value = prefsObj.sortBy || "balanced";
+      document.getElementById("maxSizeGb").value = String(prefsObj.maxSizeGb ?? 0);
+      document.getElementById("minSeeders").value = String(prefsObj.minSeeders ?? 0);
+      document.getElementById("maxStreams").value = String(prefsObj.maxStreams ?? 30);
+      document.getElementById("excludeAv1").checked = Boolean(prefsObj.excludeAv1);
+      document.getElementById("fallbackOnEmpty").checked = prefsObj.fallbackOnEmpty !== false;
+
+      const langsStr = (prefsObj.subLangs || ["eng"]).join(",");
+      const langSelect = document.getElementById("subLangs");
+      if ([...langSelect.options].some((o) => o.value === langsStr)) {
+        langSelect.value = langsStr;
+        document.getElementById("customLangsWrap").style.display = "none";
+      } else {
+        langSelect.value = "custom";
+        document.getElementById("customLangsWrap").style.display = "flex";
+        document.getElementById("customLangsInput").value = langsStr;
       }
-      return { basePath, manifestUrl };
+
+      document.getElementById("subLabelMode").value = prefsObj.subLabelMode || "hybrid";
+      const normalizedBi =
+        prefsObj.bilingualMode === "en-vi"
+          ? "l2-l1"
+          : prefsObj.bilingualMode === "vi-en"
+            ? "l1-l2"
+            : prefsObj.bilingualMode || "l2-l1";
+      document.getElementById("bilingualMode").value = normalizedBi;
+      rebuildAutoSubDropdown(prefsObj.bilingualAuto || "none");
+      document.getElementById("bilingualStyle").value = prefsObj.bilingualStyle || "plain";
+      document.getElementById("maxSubsPerLang").value = String(prefsObj.maxSubsPerLang ?? 6);
+      document.getElementById("streamNamePrefix").value = prefsObj.streamNamePrefix || "[CB]";
+      document.getElementById("compactFormat").checked = prefsObj.compactFormat !== false;
+      document.getElementById("embedSubtitles").checked = prefsObj.embedSubtitles !== false;
+
+      const srcSet = new Set(prefsObj.sources || ["torrentio", "stremthru", "torrentsdb"]);
+      document.querySelectorAll("#providerList input").forEach((inp) => {
+        inp.checked = srcSet.has(inp.value);
+      });
     }
 
-    async function copyBoxText(boxId, toastId, okMsg) {
-      const txt = document.getElementById(boxId).textContent;
-      const toast = document.getElementById(toastId);
+    async function fetchLiveDiagnostics() {
+      const btn = document.getElementById("refreshDiagBtn");
+      btn.disabled = true;
+      btn.textContent = t("checking");
       try {
-        await navigator.clipboard.writeText(txt);
-        toast.style.color = "var(--ok)";
-        toast.textContent = okMsg;
-      } catch {
-        toast.style.color = "var(--warn)";
-        toast.textContent = (I18N[currentLang] || I18N.en).copyFail;
-      }
-      toast.style.display = "block";
+        const res = await fetch(\`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/api/diagnostics\`);
+        const data = await res.json();
+        if (res.ok && data) {
+          lastServerDiag = data;
+          renderStatusPills(data);
+          renderDiagnosticsPanel();
+        }
+      } catch {}
+      btn.disabled = false;
+      btn.textContent = t("refreshDiag");
     }
 
-    document.getElementById("copyJfBaseBtn").addEventListener("click", () => {
-      copyBoxText("jfBaseUrlBox", "jfToast", (I18N[currentLang] || I18N.en).copiedJf);
-    });
-    document.getElementById("copyJfBtn").addEventListener("click", () => {
-      copyBoxText("jfUrlBox", "jfToast", (I18N[currentLang] || I18N.en).copiedJf);
-    });
-    document.getElementById("copyBtn").addEventListener("click", () => {
-      updateUrls();
-      copyBoxText("manifestUrlBox", "toast", (I18N[currentLang] || I18N.en).copiedManifest);
-    });
-
-    document.querySelectorAll("input, select").forEach((el) => {
-      el.addEventListener("change", updateUrls);
-      el.addEventListener("input", updateUrls);
-    });
-
-    document.getElementById("saveDefaultsBtn").addEventListener("click", async () => {
-      const seg = buildConfigSegment();
+    async function saveAllToServer() {
       const toast = document.getElementById("toast");
-      const dict = I18N[currentLang] || I18N.en;
+      toast.className = "toast";
+      toast.textContent = t("saving");
+      document.getElementById("saveDefaultsBtn").disabled = true;
+      document.getElementById("stickySaveBtn").disabled = true;
       try {
+        const cfg = buildCfgSegment();
+        const serverSettings = collectServerSettings();
         const res = await fetch(\`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/api/save-defaults\`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cfgSegment: seg }),
+          body: JSON.stringify({ cfgSegment: cfg, serverSettings }),
         });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || "HTTP " + res.status);
-        if (data.persistedToDisk) {
-          toast.style.color = "var(--ok)";
-          toast.textContent = dict.savedDisk;
-        } else if (data.diskError) {
-          toast.style.color = "var(--warn)";
-          toast.textContent = dict.savedErr(data.diskError);
+        if (!res.ok || !data.ok) {
+          const msg = Array.isArray(data?.errors) ? data.errors.join(" | ") : data?.error || ("HTTP " + res.status);
+          toast.className = "toast err";
+          toast.textContent = "❌ " + msg;
         } else {
-          toast.style.color = "var(--ok)";
-          toast.textContent = dict.savedRam;
+          Object.assign(p, data.prefs || {});
+          Object.assign(srv, data.serverSettings || {});
+          document.getElementById("torrserverPassword").value = "";
+          if (srv.hasTorrserverPassword) {
+            document.getElementById("torrPassLblSpan").textContent = t("torrPassSaved");
+          }
+          if (srv.jellyfinServerName) {
+            document.getElementById("headerTitle").textContent = srv.jellyfinServerName;
+          }
+          if (data.diagnostics) {
+            lastServerDiag = data.diagnostics;
+            renderStatusPills(data.diagnostics);
+          }
+          savedSnapshot = computeSnapshot();
+          updateUrls();
+          if (data.persistedToDisk) {
+            toast.className = "toast";
+            toast.textContent = t("savedDisk");
+          } else {
+            toast.className = "toast warn";
+            toast.textContent = t("savedRam") + (data.diskError ? \` (\${data.diskError})\` : "");
+          }
         }
       } catch (err) {
-        toast.style.color = "#f87171";
+        toast.className = "toast err";
         toast.textContent = "❌ " + err.message;
+      } finally {
+        document.getElementById("saveDefaultsBtn").disabled = false;
+        document.getElementById("stickySaveBtn").disabled = false;
       }
-      toast.style.display = "block";
-    });
+    }
 
-    document.getElementById("resetBtn").addEventListener("click", () => {
-      window.location.href = \`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/configure\`;
-    });
+    function init() {
+      renderProviders();
+      setFormFromState(p, srv);
+      applyTranslations();
+      savedSnapshot = computeSnapshot();
+      updateDirtyState();
 
-    document.getElementById("testBtn").addEventListener("click", async () => {
-      const { basePath } = updateUrls();
-      const dict = I18N[currentLang] || I18N.en;
-      const box = document.getElementById("previewBox");
-      box.style.display = "block";
-      box.innerHTML = dict.testing;
-      const t0 = performance.now();
-      try {
-        const [sRes, subRes] = await Promise.all([
-          fetch(\`\${basePath}/stream/movie/tt1375666.json\`),
-          fetch(\`\${basePath}/subtitles/movie/tt1375666.json\`),
-        ]);
-        const sData = await sRes.json();
-        const subData = await subRes.json();
-        const ms = Math.round(performance.now() - t0);
-        const topStreams = (sData.streams || []).slice(0, 6);
-        const subs = (subData.subtitles || []).slice(0, 12);
-        let html = \`<div style="color:#34d399;margin-bottom:8px;">\${dict.testedOk(ms, (sData.streams || []).length, (subData.subtitles || []).length)}</div>\`;
-        for (const s of topStreams) {
-          html += \`<div class="preview-item"><div class="preview-name"></div><div class="preview-title"></div></div>\`;
+      document.getElementById("langEnBtn").addEventListener("click", () => {
+        currentLang = "en";
+        try { localStorage.setItem("cinebridge_ui_lang", "en"); } catch {}
+        applyTranslations();
+      });
+      document.getElementById("langViBtn").addEventListener("click", () => {
+        currentLang = "vi";
+        try { localStorage.setItem("cinebridge_ui_lang", "vi"); } catch {}
+        applyTranslations();
+      });
+
+      document.querySelectorAll('#backendSelector input[name="streamBackend"]').forEach((r) => {
+        r.addEventListener("change", updateUrls);
+      });
+      document.getElementById("catalogMode").addEventListener("change", updateUrls);
+      document.getElementById("subLangs").addEventListener("change", () => {
+        const isCustom = document.getElementById("subLangs").value === "custom";
+        document.getElementById("customLangsWrap").style.display = isCustom ? "flex" : "none";
+        rebuildAutoSubDropdown();
+        updateUrls();
+      });
+      document.getElementById("customLangsInput").addEventListener("input", () => {
+        rebuildAutoSubDropdown();
+        updateUrls();
+      });
+
+      document.querySelectorAll("input, select, textarea").forEach((el) => {
+        if (el.id === "subLangs" || el.id === "customLangsInput") return;
+        el.addEventListener("change", updateUrls);
+        if (el.tagName === "TEXTAREA" || el.type === "text" || el.type === "password") {
+          el.addEventListener("input", updateUrls);
         }
-        html += \`<div class="sub-pills">\${subs.map(() => '<span class="sub-pill"></span>').join("")}</div>\`;
-        box.innerHTML = html;
-        const items = box.querySelectorAll(".preview-item");
-        topStreams.forEach((s, i) => {
-          items[i].querySelector(".preview-name").textContent = s.name || "";
-          items[i].querySelector(".preview-title").textContent = s.title || "";
-        });
-        const pills = box.querySelectorAll(".sub-pill");
-        subs.forEach((sub, i) => {
-          pills[i].textContent = sub.lang || sub.id;
-        });
-      } catch (err) {
-        box.innerHTML = \`<div style="color:#f87171;">❌ \${err.message}</div>\`;
-      }
-    });
+      });
 
-    applyI18n();
-    updateUrls();
+      document.getElementById("refreshDiagBtn").addEventListener("click", fetchLiveDiagnostics);
+      document.getElementById("saveDefaultsBtn").addEventListener("click", saveAllToServer);
+      document.getElementById("stickySaveBtn").addEventListener("click", saveAllToServer);
+
+      document.getElementById("testBackendBtn").addEventListener("click", async () => {
+        const toast = document.getElementById("backendTestToast");
+        toast.className = "toast";
+        toast.textContent = t("testingBackend");
+        try {
+          const res = await fetch(\`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/api/test-backend\`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target: "backend", serverSettings: collectServerSettings() }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            toast.className = "toast err";
+            toast.textContent = "❌ " + (data.error || ("HTTP " + res.status));
+            return;
+          }
+          const r = data.result || {};
+          if (r.reachable) {
+            toast.className = "toast";
+            toast.textContent = \`✅ Connected: \${r.detail || r.type} (\${r.latencyMs}ms)\`;
+          } else {
+            toast.className = "toast err";
+            toast.textContent = \`❌ Unreachable: \${r.error || "failed"}\`;
+          }
+        } catch (err) {
+          toast.className = "toast err";
+          toast.textContent = "❌ " + err.message;
+        }
+      });
+
+      document.getElementById("testCatalogBtn").addEventListener("click", async () => {
+        const toast = document.getElementById("catalogTestToast");
+        toast.className = "toast";
+        toast.textContent = t("testingCatalog");
+        try {
+          const rawUrl = document.getElementById("jellyfinCatalogUrl").value.trim();
+          const res = await fetch(\`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/api/test-backend\`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target: "catalog", catalogUrl: rawUrl }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            toast.className = "toast err";
+            toast.textContent = "❌ " + (data.error || ("HTTP " + res.status));
+            return;
+          }
+          const r = data.result || {};
+          if (r.reachable) {
+            toast.className = "toast";
+            toast.textContent = \`✅ \${r.name} — \${r.catalogCount} catalogs (\${r.latencyMs}ms)\`;
+          } else {
+            toast.className = "toast err";
+            toast.textContent = \`❌ \${r.error || "Unreachable"}\`;
+          }
+        } catch (err) {
+          toast.className = "toast err";
+          toast.textContent = "❌ " + err.message;
+        }
+      });
+
+      const copyWithToast = async (text, toastId, msg) => {
+        const el = document.getElementById(toastId);
+        el.className = "toast";
+        try {
+          await navigator.clipboard.writeText(text);
+          el.textContent = msg;
+        } catch {
+          el.textContent = "Copy manually from box above.";
+        }
+      };
+
+      document.getElementById("copyJfBaseBtn").addEventListener("click", () =>
+        copyWithToast(document.getElementById("jfBaseUrlBox").textContent, "jfToast", t("copiedBase"))
+      );
+      document.getElementById("copyJfBtn").addEventListener("click", () =>
+        copyWithToast(document.getElementById("jfUrlBox").textContent, "jfToast", t("copiedPinned"))
+      );
+      document.getElementById("copyBaseBtn").addEventListener("click", () =>
+        copyWithToast(document.getElementById("manifestBaseUrlBox").textContent, "stremioToast", t("copiedBase"))
+      );
+      document.getElementById("copyBtn").addEventListener("click", () =>
+        copyWithToast(document.getElementById("manifestUrlBox").textContent, "stremioToast", t("copiedPinned"))
+      );
+
+      document.getElementById("resetBtn").addEventListener("click", () => {
+        setFormFromState(p, srv);
+        renderProviders();
+        updateUrls();
+        savedSnapshot = computeSnapshot();
+        updateDirtyState();
+        const toast = document.getElementById("toast");
+        toast.className = "toast";
+        toast.textContent = t("resetDone");
+      });
+
+      document.getElementById("testBtn").addEventListener("click", async () => {
+        const box = document.getElementById("previewBox");
+        box.style.display = "block";
+        box.textContent = t("testingStream");
+        const cfg = buildCfgSegment();
+        const testUrl = \`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/\${cfg}/stream/movie/tt1375666.json\`;
+        try {
+          const started = performance.now();
+          const res = await fetch(testUrl);
+          const data = await res.json();
+          const ms = Math.round(performance.now() - started);
+          const streams = Array.isArray(data.streams) ? data.streams : [];
+          if (streams.length === 0) {
+            box.innerHTML = \`<div style="color:var(--warn)">⚠️ 0 streams (\${ms}ms). Check Backend/Debrid settings or relax filters.</div>\`;
+            return;
+          }
+          const subCount = Array.isArray(streams[0].subtitles) ? streams[0].subtitles.length : 0;
+          const top = streams.slice(0, 6);
+          box.innerHTML =
+            \`<div style="color:var(--ok);margin-bottom:8px;font-weight:600">✅ \${streams.length} streams · \${subCount} embedded subs (\${ms}ms)</div>\` +
+            top
+              .map(
+                (s) =>
+                  \`<div class="preview-item"><div class="preview-name">\${escapeDom(s.name)}</div><div class="preview-title">\${escapeDom(s.title)}</div></div>\`
+              )
+              .join("");
+        } catch (err) {
+          box.innerHTML = \`<div style="color:var(--danger)">❌ Error: \${escapeDom(err.message)}</div>\`;
+        }
+      });
+
+      // Run async live network diagnostics right after fast initial paint
+      fetchLiveDiagnostics();
+    }
+
+    init();
   </script>
 </body>
 </html>`;

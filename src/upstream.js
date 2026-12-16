@@ -249,6 +249,11 @@ export class UpstreamAggregator {
     return this.breaker.snapshot();
   }
 
+  clearCaches() {
+    this.subtitleCache.store.clear();
+    this.breaker = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 120_000 });
+  }
+
   registerSingleSub({ url, fallbackUrls = [] }) {
     const key = crypto
       .createHash("sha256")
