@@ -78,6 +78,57 @@ iOS / tvOS / macOS / Android Clients
 
 ---
 
+## System Requirements & Compatibility
+
+> **No GPU & No Transcoding Required:** CineBridge streams original video/audio files via **Direct Play** (`ffmpeg` is not used). Even a low-power NAS, Raspberry Pi, or entry-level VPS can serve **4K Dolby Vision / HDR Remux** effortlessly — as long as your **client app** decodes the video natively.
+
+### Quick Check: Can You Run CineBridge?
+- **Server / Host:** Any machine running **Docker + Docker Compose** (`linux/amd64` or `linux/arm64`) — or **Node.js ≥ 20** (22 LTS recommended, zero `npm install`) for bare-metal runs.
+- **HTTPS Domain:** Recommended/required for remote iOS/tvOS playback (Swiftfin, Streamyfin, Reelo, Vidi). Use Synology DSM Reverse Proxy, Caddy, Nginx, or Traefik.
+- **Client App:** A Direct Play app (see compatibility table below). **Not meant for web browsers** (Chrome/Safari) that rely on server-side transcoding.
+- **Account Model:** Single-user server (great for personal use or a household sharing one Continue Watching history).
+
+### Minimum & Recommended Specs by Use Case
+
+*(RAM values below refer to **free RAM available to containers**, excluding the host OS.)*
+
+| Use Case | Backend / Mode | CPU | RAM (Min / Rec) | Disk Space (Min / Rec) | Server Bandwidth |
+| --- | --- | --- | --- | --- | --- |
+| **Ultra-Light Debrid** *(1–2 users, direct CDN)* | `debrid` + `direct` *(1 container)* | 1 vCPU *(any ARM64/x86_64)* | **128 MB** / 256 MB | **200 MB** / 500 MB | **~0 Mbps** *(JSON, subtitles & 256 KB probe only)* |
+| **Debrid via Server Proxy** *(1–3 users, single IP)* | `debrid` + `proxy` *(1 container)* | 1 vCPU *(2 vCPU for multi-4K)* | **256 MB** / 512 MB | **200 MB** / 500 MB | Down & Up ≥ stream bitrate × active viewers |
+| **Free P2P — RAM Cache** *(1–2 users, no SSD wear)* | `torrserver` *(2 containers)* | 1–2 cores | **512 MB** / 1–2 GB | **500 MB** / 1 GB | Down ≥ bitrate *(+ Up if remote `proxy`)* |
+| **Free P2P — Disk Cache** *(1–2 users, default)* | `stremio` *(2 containers)* | 1–2 cores | **1 GB** / 2 GB | **5 GB** / 15–20 GB *(for 10 GB 4K cache)* | Down ≥ bitrate *(+ Up if remote `proxy`)* |
+| **Bare-Metal (No Docker)** *(CineBridge only)* | `node src/server.js` | 1 core | **100 MB** / 256 MB | **50 MB** | Depends on backend/mode above |
+
+> **Notes:**
+> - **Low-RAM / ARM64 hosts** (e.g. Raspberry Pi 3/4, 512 MB–1 GB VPS): prefer `debrid` or `torrserver` (Go-based, lower RAM and lighter than `stremio/server`).
+> - **Real-world hardware examples that run smoothly:** Synology DS220+ / DS720+ / DS920+ / DS923+ / DS423+, UGREEN/QNAP/TrueNAS/Unraid boxes, Raspberry Pi 3B+/4/5, Intel N100/J4125 Mini PCs, or a budget 1 vCPU / 1 GB VPS (Oracle Cloud Free Tier ARM, Hetzner, etc.).
+> - **P2P tip:** For `stremio`/`torrserver`, playback speed depends on torrent seeders. If you live in a region with strict torrent monitoring, use a VPN or choose `debrid` mode.
+> - **Debrid tip:** With `debrid` + `direct`, check your Debrid provider's concurrent-IP policy (e.g. Real-Debrid allows only 1 active IP at a time; `proxy` keeps traffic on your server's IP, while providers like TorBox allow flexible multi-IP sharing).
+
+### Network Bandwidth Guide (per Concurrent Stream)
+
+If you watch **away from home (4G/5G)** using `STREAM_MODE=proxy`, your home server/NAS must have enough **both download AND upload** bandwidth to relay the stream to your device.
+
+| Video Quality | Typical Bitrate | Minimum Speed / Stream | Recommended Speed / Stream |
+| --- | --- | --- | --- |
+| **720p** | 2–5 Mbps | 8 Mbps | 10+ Mbps |
+| **1080p** *(WEB-DL / BluRay)* | 6–15 Mbps | 20 Mbps | 30+ Mbps |
+| **4K WEB-DL / DV / HDR** | 18–35 Mbps | 40 Mbps | 50+ Mbps |
+| **4K BluRay Remux** *(50–80 GB)* | 55–110 Mbps | 100 Mbps | 150+ Mbps |
+
+*(Tip: Create a separate pinned URL like `/jf/cfg:maxGb=5;sort=size` for cellular 4G/5G viewing or slow upload links.)*
+
+### Client App Compatibility
+
+| Status | Client App / Player | Experience |
+| --- | --- | --- |
+| ✅ **Recommended** | **Swiftfin** *(VLC player)*, **Streamyfin**, **Infuse** *(Direct Mode)*, **Reelo**, **Vidi**, **Stremio**, **VLC**, **Outplayer** | Full Direct Play (4K DV/HDR, multi-audio MKV/MP4 track switching, DTS/TrueHD/Atmos, bilingual SRT) |
+| ⚠️ **Limited** | **Swiftfin** *(Native AVPlayer)* | Struggles with `.mkv` containers and DTS/TrueHD audio — switch to VLC player in Swiftfin |
+| ❌ **Not Supported** | **Jellyfin Web** *(Chrome / Safari / Firefox)*, basic TV players without MKV/codec support | Cannot play unsupported MKV/audio codecs or switch muxed tracks because CineBridge does not transcode |
+
+---
+
 ## Quick Start (Docker Compose)
 
 ### 1. Prepare `.env`

@@ -36,6 +36,57 @@
 
 ---
 
+## Yêu cầu cấu hình tối thiểu & Khả năng tương thích
+
+> **Không cần GPU & Không cần Transcode:** CineBridge truyền thẳng file video/âm thanh gốc (**Direct Play**, không dùng `ffmpeg`). Nhờ vậy, ngay cả NAS đời cũ, Raspberry Pi hay VPS giá rẻ 1 vCPU vẫn kéo mượt **4K Dolby Vision / HDR Remux** — miễn là **ứng dụng trên thiết bị xem** hỗ trợ tự giải mã.
+
+### Kiểm tra nhanh: Bạn có chạy được không?
+- **Máy chủ / Thiết bị cài đặt:** Mọi thiết bị chạy được **Docker + Docker Compose** (`linux/amd64` hoặc `linux/arm64`) — hoặc **Node.js ≥ 20** (khuyên dùng 22 LTS, không cần `npm install`) nếu chạy trực tiếp không qua Docker.
+- **Tên miền HTTPS:** Khuyên dùng/bắt buộc khi xem từ xa trên iPhone/iPad/Apple TV (Swiftfin, Streamyfin, Reelo, Vidi) qua Synology DSM Reverse Proxy, Caddy, Nginx hoặc Traefik.
+- **Ứng dụng xem phim:** Cần app hỗ trợ Direct Play (xem bảng bên dưới). **Không dành cho trình duyệt Web** (Chrome/Safari) vì hệ thống không chuyển mã (transcode).
+- **Mô hình tài khoản:** Hỗ trợ 1 tài khoản (phù hợp dùng cá nhân hoặc gia đình dùng chung lịch sử *Xem tiếp*).
+
+### Cấu hình tối thiểu & khuyến nghị theo từng trường hợp
+
+*(Mức RAM bên dưới là **RAM trống dành cho container**, chưa tính hệ điều hành máy chủ.)*
+
+| Trường hợp sử dụng | Backend / Chế độ | CPU | RAM (Tối thiểu / Khuyên dùng) | Ổ đĩa trống (Tối thiểu / Khuyên dùng) | Băng thông máy chủ |
+| --- | --- | --- | --- | --- | --- |
+| **Debrid siêu nhẹ** *(1–2 người, tải thẳng CDN)* | `debrid` + `direct` *(1 container)* | 1 vCPU *(mọi ARM64/x86_64)* | **128 MB** / 256 MB | **200 MB** / 500 MB | **~0 Mbps** *(chỉ JSON, phụ đề & 256 KB đọc header)* |
+| **Debrid qua Proxy** *(1–3 người, gộp chung 1 IP)* | `debrid` + `proxy` *(1 container)* | 1 vCPU *(2 vCPU nếu nhiều luồng 4K)* | **256 MB** / 512 MB | **200 MB** / 500 MB | Down & Up ≥ bitrate phim × số người xem |
+| **P2P miễn phí — Đệm RAM** *(1–2 người, không mòn ổ)* | `torrserver` *(2 container)* | 1–2 nhân | **512 MB** / 1–2 GB | **500 MB** / 1 GB | Down ≥ bitrate *(+ Up nếu xem xa qua `proxy`)* |
+| **P2P miễn phí — Đệm đĩa** *(1–2 người, mặc định)* | `stremio` *(2 container)* | 1–2 nhân | **1 GB** / 2 GB | **5 GB** / 15–20 GB *(nếu tăng cache 4K lên 10 GB)* | Down ≥ bitrate *(+ Up nếu xem xa qua `proxy`)* |
+| **Chạy thẳng không Docker** *(chỉ riêng CineBridge)* | `node src/server.js` | 1 nhân | **100 MB** / 256 MB | **50 MB** | Tùy backend/chế độ ở trên |
+
+> **Lưu ý thực tế:**
+> - **Máy RAM thấp / ARM64** (Raspberry Pi 3/4, VPS 512 MB–1 GB): nên ưu tiên `debrid` hoặc `torrserver` (viết bằng Go, nhẹ hơn nhiều so với `stremio/server`).
+> - **Ví dụ phần cứng thực tế chạy mượt:** Synology DS220+ / DS720+ / DS920+ / DS923+ / DS423+, NAS UGREEN/QNAP/TrueNAS/Unraid, Raspberry Pi 3B+/4/5, Mini PC Intel N100/J4125, hoặc VPS 1 vCPU / 1 GB RAM (Oracle Cloud Free Tier ARM, Hetzner...).
+> - **Khi dùng P2P (`stremio`/`torrserver`):** Tốc độ phụ thuộc số lượng seeder của phim. Nếu muốn xem phim cũ/ít seed hoặc không lo vấn đề bản quyền P2P, hãy dùng `debrid`.
+> - **Khi dùng Debrid (`debrid` + `direct`):** Lưu ý chính sách giới hạn 1 IP cùng lúc của nhà cung cấp (vd Real-Debrid chỉ cho 1 IP truy cập đồng thời — nếu muốn xem chung nhiều mạng thì dùng `proxy` để gộp về IP server, hoặc dùng dịch vụ hỗ trợ nhiều IP như TorBox).
+
+### Băng thông mạng yêu cầu (trên mỗi luồng xem cùng lúc)
+
+Nếu bạn xem phim **từ xa (4G/5G bên ngoài nhà)** ở chế độ `STREAM_MODE=proxy`, đường truyền của NAS/server cần đủ **cả tốc độ tải xuống (Download) lẫn tải lên (Upload)** để đẩy luồng video ra điện thoại.
+
+| Chất lượng phim | Bitrate phổ biến | Tối thiểu / 1 luồng | Khuyên dùng / 1 luồng |
+| --- | --- | --- | --- |
+| **720p** | 2–5 Mbps | 8 Mbps | 10+ Mbps |
+| **1080p** *(WEB-DL / BluRay)* | 6–15 Mbps | 20 Mbps | 30+ Mbps |
+| **4K WEB-DL / DV / HDR** | 18–35 Mbps | 40 Mbps | 50+ Mbps |
+| **4K BluRay Remux** *(50–80 GB)* | 55–110 Mbps | 100 Mbps | 150+ Mbps |
+
+*(Mẹo: Khi dùng 4G/5G hoặc mạng Upload yếu, hãy tạo link ghim riêng giới hạn dung lượng như `/jf/cfg:maxGb=5;sort=size`.)*
+
+### Mức độ tương thích ứng dụng xem phim
+
+| Trạng thái | Ứng dụng / Trình phát | Trải nghiệm thực tế |
+| --- | --- | --- |
+| ✅ **Khuyên dùng** | **Swiftfin** *(trình phát VLC)*, **Streamyfin**, **Infuse** *(Direct Mode)*, **Reelo**, **Vidi**, **Stremio**, **VLC**, **Outplayer** | Chạy chuẩn Direct Play (4K DV/HDR, chọn/đổi đa luồng âm thanh MKV/MP4, DTS/TrueHD/Atmos, phụ đề song ngữ) |
+| ⚠️ **Hạn chế** | **Swiftfin** *(Native AVPlayer)* | Hỗ trợ kém file `.mkv` và âm thanh DTS/TrueHD — hãy bật trình phát VLC trong cài đặt Swiftfin |
+| ❌ **Không hỗ trợ** | **Jellyfin Web** *(Chrome / Safari / Firefox)*, app TV cơ bản không tự giải mã MKV/âm thanh vòm | Không phát được hoặc không đổi được tiếng trên file `.mkv` / DTS / TrueHD vì CineBridge không transcode |
+
+---
+
 ## Triển khai nhanh trên Synology DSM (Container Manager — không cần SSH)
 
 ### Bước 1: Chuẩn bị network (nếu đã có sẵn container `stremio-server`)
