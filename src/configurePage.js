@@ -465,7 +465,124 @@ export function renderConfigurePage({
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 12px;
+      margin-top: 12px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .sub-box.required {
+      border-color: rgba(108, 123, 255, 0.55);
+      background: rgba(108, 123, 255, 0.08);
+    }
+    .field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .tag-pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.01em;
+    }
+    .tag-opt { background: rgba(143, 155, 184, 0.16); color: #b8c4e0; }
+    .tag-req { background: rgba(231, 76, 60, 0.2); color: #ffb3aa; }
+    .tag-rec { background: rgba(46, 204, 113, 0.18); color: #7ef0ae; }
+    .builder-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 8px;
+    }
+    .builder-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: #cde3ff;
+      font-size: 0.78rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .builder-chip:hover {
+      border-color: var(--accent-2);
+      background: rgba(56, 217, 233, 0.12);
+      color: #fff;
+    }
+    .catalog-dir {
+      margin-top: 12px;
+      background: rgba(8, 12, 21, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px;
+    }
+    .catalog-dir-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: #dbe3ff;
+      margin: 0 0 4px;
+    }
+    .catalog-dir-steps {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 0 0 10px;
+    }
+    .dir-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .dir-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 10px 11px;
+      border-radius: 10px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      text-decoration: none;
+      color: var(--text);
+      transition: border-color 0.15s, transform 0.1s, background 0.15s;
+    }
+    .dir-card:hover {
+      border-color: var(--accent-2);
+      background: rgba(108, 123, 255, 0.12);
+      transform: translateY(-1px);
+    }
+    .dir-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 0.84rem;
+    }
+    .dir-card-desc {
+      font-size: 0.76rem;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .promo-tip {
       margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: rgba(74, 163, 255, 0.08);
+      border: 1px solid rgba(74, 163, 255, 0.3);
+      font-size: 0.81rem;
+      color: #cfe6ff;
     }
 
     /* Sticky bottom save bar when unsaved changes exist */
@@ -584,12 +701,22 @@ export function renderConfigurePage({
         </label>
       </div>
 
-      <div class="sub-box">
-        <label class="field full">
-          <span id="customAddonsLbl" data-i18n="customAddonsLbl"></span>
-          <textarea id="torrentAddons" placeholder="https://torrentio.strem.fun/realdebrid=YOUR_KEY/manifest.json"></textarea>
-        </label>
+      <div class="sub-box" id="customAddonsBox">
+        <div class="field-head">
+          <span style="font-size: 0.86rem; font-weight: 600; color: var(--text);" id="customAddonsLbl" data-i18n="customAddonsLbl"></span>
+          <span class="tag-pill tag-opt" id="customAddonsTag" data-i18n="tagOptP2p"></span>
+        </div>
+        <textarea id="torrentAddons" placeholder="https://torrentio.strem.fun/realdebrid=YOUR_KEY/manifest.json"></textarea>
         <p class="hint" id="customAddonsHint" data-i18n="customAddonsHint"></p>
+        <div id="debridBuildersWrap" style="margin-top: 8px;">
+          <div style="font-size: 0.77rem; color: var(--muted); font-weight: 600;" data-i18n="streamBuildersTitle"></div>
+          <div class="builder-strip">
+            <a class="builder-chip" href="https://torrentio.strem.fun/configure" target="_blank" rel="noopener noreferrer">↗ Torrentio (RD / TorBox / AD)</a>
+            <a class="builder-chip" href="https://comet.elfhosted.com/configure" target="_blank" rel="noopener noreferrer">↗ Comet (ElfHosted)</a>
+            <a class="builder-chip" href="https://mediafusion.elfhosted.com/configure" target="_blank" rel="noopener noreferrer">↗ MediaFusion</a>
+            <a class="builder-chip" href="https://aiostreams.elfhosted.com/configure" target="_blank" rel="noopener noreferrer">↗ AIOStreams</a>
+          </div>
+        </div>
       </div>
 
       <div class="actions">
@@ -606,6 +733,7 @@ export function renderConfigurePage({
           <span data-i18n="catalogModeLbl"></span>
           <select id="catalogMode">
             <option value="cinemeta" data-i18n="catalogCinemeta"></option>
+            <option value="kitsu" data-i18n="catalogKitsu"></option>
             <option value="custom" data-i18n="catalogCustom"></option>
           </select>
         </label>
@@ -613,6 +741,11 @@ export function renderConfigurePage({
           <span data-i18n="jfServerNameLbl"></span>
           <input type="text" id="jellyfinServerName" maxlength="48" placeholder="CineBridge" />
         </label>
+      </div>
+
+      <div class="promo-tip" id="catalogPromoTip" style="display:none;">
+        <span data-i18n="catalogPromoText"></span>
+        <button type="button" class="btn-secondary btn-sm" id="switchCustomCatBtn" data-i18n="catalogPromoBtn"></button>
       </div>
 
       <div id="customCatalogWrap" style="margin-top: 12px; display:none;">
@@ -624,6 +757,12 @@ export function renderConfigurePage({
           </div>
         </label>
         <p class="hint" data-i18n="catalogCustomHint"></p>
+
+        <div class="catalog-dir">
+          <p class="catalog-dir-title" data-i18n="catDirTitle"></p>
+          <p class="catalog-dir-steps" data-i18n="catDirSteps"></p>
+          <div class="dir-grid" id="catalogDirGrid"></div>
+        </div>
       </div>
       <div class="toast" id="catalogTestToast"></div>
 
@@ -862,17 +1001,26 @@ export function renderConfigurePage({
         torrUserLbl: "TorrServer Username (optional)",
         torrPassLbl: "TorrServer Password",
         torrPassSaved: "TorrServer Password (saved ✓ — leave blank to keep)",
-        customAddonsLbl: "Custom / Debrid Stremio Addon URLs (1 per line)",
-        customAddonsLblDebrid: "Debrid Stremio Addon URLs (REQUIRED in Debrid mode — 1 per line)",
-        customAddonsHint: "Paste any Stremio stream addon manifest URL (e.g. Torrentio RD/TorBox, Comet, MediaFusion, AIOStreams). Saved privately on server — never leaked into client URLs.",
+        customAddonsLbl: "Extra Stream / Video Source Addon URLs (1 per line)",
+        customAddonsLblDebrid: "Debrid Stream Addon URLs — Video Links (1 per line)",
+        tagOptP2p: "Optional (leave empty for free P2P)",
+        tagReqDebrid: "Required for Debrid",
+        customAddonsHint: "Optional in free P2P mode — CineBridge already searches Torrentio, StremThru & TorrentsDB in Section 3. Only paste extra Stremio VIDEO stream addons here (for Catalog/Metadata like TMDB, use Section 2 below).",
+        customAddonsHintDebrid: "Paste your Debrid-configured Stremio stream addon manifest URL (Real-Debrid, TorBox, AllDebrid, Premiumize). Saved privately on server — never leaked into Swiftfin/Reelo URLs.",
+        streamBuildersTitle: "Need a Debrid / Stream addon manifest? Configure one here, then copy & paste its Manifest URL above:",
         testBackendBtn: "🔌 Test Backend Connection",
         secCatalog: "🎬 2. Catalog, Metadata & App Experience (No Restart)",
-        catalogModeLbl: "Movie & Series Catalog Source",
-        catalogCinemeta: "Cinemeta (Default — English)",
-        catalogCustom: "Custom Stremio Catalog Addon (Vietnamese / Localized / TMDB+)",
-        catalogUrlLbl: "Catalog Addon Manifest URL",
+        catalogModeLbl: "Movie & Series Catalog Source (Posters, Titles, Descriptions)",
+        catalogCinemeta: "Cinemeta (Built-in Default — English)",
+        catalogKitsu: "Anime Kitsu (Built-in 1-Click — Anime Catalog)",
+        catalogCustom: "Custom Stremio Catalog Addon (Vietnamese / Localized / TMDB / Netflix / Trakt...)",
+        catalogPromoText: "Want Vietnamese / localized titles & descriptions or Netflix/Disney+/Trakt shelves?",
+        catalogPromoBtn: "Browse Free Catalog Builders →",
+        catalogUrlLbl: "Catalog Addon Manifest URL (https://.../manifest.json or stremio://...)",
         testCatalogBtn: "🧪 Test Catalog",
-        catalogCustomHint: "Paste any Stremio catalog/meta addon URL (e.g. TMDB Discover+ for Vietnamese/Spanish/Japanese titles & descriptions, Cyberflix, or Anime Kitsu). Takes effect immediately on Save!",
+        catalogCustomHint: "This box is for movie/series Catalog & Metadata addons (posters, localized titles, shelves) — NOT video stream scrapers.",
+        catDirTitle: "✨ Don't have a Catalog Addon yet? Create one free in 30 seconds:",
+        catDirSteps: "1. Open any builder below and choose your language / shelves  →  2. Copy its Manifest URL (right-click Install → Copy Link)  →  3. Paste above, click Test Catalog, then Save!",
         jfServerNameLbl: "Jellyfin Display Name (Swiftfin / Infuse)",
         skipIntroLbl: "Enable native Skip Intro & Credits (TheIntroDB v2)",
         catalogProxyLbl: "Also proxy this Catalog in Stremio Addon (1-URL all-in-one for Reelo/Vidi)",
@@ -974,17 +1122,26 @@ export function renderConfigurePage({
         torrUserLbl: "Tài khoản TorrServer (tùy chọn)",
         torrPassLbl: "Mật khẩu TorrServer",
         torrPassSaved: "Mật khẩu TorrServer (đã lưu ✓ — để trống nếu giữ nguyên)",
-        customAddonsLbl: "Link Stremio Addon tùy chỉnh / Debrid (mỗi dòng 1 link)",
-        customAddonsLblDebrid: "Link Debrid Addon (BẮT BUỘC ở chế độ Debrid — mỗi dòng 1 link)",
-        customAddonsHint: "Dán link manifest.json của bất kỳ addon nào (Torrentio Real-Debrid/TorBox, Comet, MediaFusion, AIOStreams). Lưu an toàn trên server — không lộ API key ra URL app khách.",
+        customAddonsLbl: "Link Addon tìm link phát phim bổ sung (mỗi dòng 1 link)",
+        customAddonsLblDebrid: "Link Debrid Addon — Nguồn phát phim HTTPS (mỗi dòng 1 link)",
+        tagOptP2p: "Tùy chọn — Để trống nếu dùng P2P miễn phí",
+        tagReqDebrid: "Bắt buộc ở chế độ Debrid",
+        customAddonsHint: "Nếu dùng P2P miễn phí thì cứ để trống vì CineBridge đã quét sẵn Torrentio, StremThru & TorrentsDB ở Mục 3. Ô này chỉ dành cho addon TÌM LINK PHÁT PHIM (còn kho phim/mô tả tiếng Việt như TMDB dán ở Mục 2 bên dưới).",
+        customAddonsHintDebrid: "Dán link manifest.json của addon đã gắn key Debrid (Real-Debrid, TorBox, AllDebrid, Premiumize). Lưu kín trên server — không bao giờ lộ API key ra URL app Swiftfin/Reelo.",
+        streamBuildersTitle: "Chưa có link Debrid / Stream Addon? Bấm mở 1 trang dưới để tạo rồi copy link Manifest dán vào ô trên:",
         testBackendBtn: "🔌 Kiểm tra kết nối Backend",
         secCatalog: "🎬 2. Kho phim (Catalog), Metadata & Trải nghiệm App (Không cần restart)",
-        catalogModeLbl: "Nguồn kho phim & thông tin phim",
-        catalogCinemeta: "Cinemeta (Mặc định — Tiếng Anh)",
-        catalogCustom: "Addon Catalog tùy chỉnh (Tiếng Việt TMDB Discover+ / Cyberflix / Anime...)",
-        catalogUrlLbl: "Link manifest.json của Addon kho phim",
+        catalogModeLbl: "Nguồn kho phim & thông tin phim (Poster, Tên phim, Mô tả)",
+        catalogCinemeta: "Cinemeta (Mặc định có sẵn — Tiếng Anh)",
+        catalogKitsu: "Anime Kitsu (Có sẵn 1 chạm — Chuyên Anime)",
+        catalogCustom: "Addon Kho phim tùy chỉnh (Tiếng Việt TMDB / Netflix / Trakt / AIOLists...)",
+        catalogPromoText: "Muốn tên phim, mô tả Tiếng Việt hoặc kệ Netflix / Disney+ / Apple TV+?",
+        catalogPromoBtn: "Mở danh sách tạo Kho phim miễn phí →",
+        catalogUrlLbl: "Link manifest.json của Addon Kho phim (https://.../manifest.json hoặc stremio://...)",
         testCatalogBtn: "🧪 Test kho phim",
-        catalogCustomHint: "Dán link manifest.json của TMDB Discover+ (để lấy tiêu đề, mô tả & thể loại tiếng Việt) hoặc bất kỳ addon catalog Stremio nào. Bấm Lưu là đổi ngay không cần restart!",
+        catalogCustomHint: "Ô này dùng để dán Addon KHO PHIM & THÔNG TIN PHIM (tên phim, poster, mô tả tiếng Việt, danh sách kệ phim) — khác với addon tìm link phát phim ở Mục 1.",
+        catDirTitle: "✨ Chưa có sẵn Addon Kho phim? Tạo miễn phí trong 30 giây tại các nguồn uy tín:",
+        catDirSteps: "1. Bấm mở 1 trang bên dưới, chọn ngôn ngữ (vd Vietnamese) & các kệ phim muốn hiện  →  2. Copy link Manifest (chuột phải nút Install → Copy Link)  →  3. Dán vào ô trên, bấm Test kho phim rồi Lưu!",
         jfServerNameLbl: "Tên hiển thị máy chủ Jellyfin (trên Swiftfin / Infuse)",
         skipIntroLbl: "Bật nút Bỏ qua Intro / Credits tự động (TheIntroDB v2)",
         catalogProxyLbl: "Bật Catalog Proxy cho Stremio Addon (1 link duy nhất cho Reelo/Vidi)",
@@ -1194,6 +1351,14 @@ export function renderConfigurePage({
 
       document.getElementById("customAddonsLbl").textContent =
         backend === "debrid" ? t("customAddonsLblDebrid") : t("customAddonsLbl");
+      document.getElementById("customAddonsHint").textContent =
+        backend === "debrid" ? t("customAddonsHintDebrid") : t("customAddonsHint");
+      const addonsTag = document.getElementById("customAddonsTag");
+      addonsTag.textContent = backend === "debrid" ? t("tagReqDebrid") : t("tagOptP2p");
+      addonsTag.className = "tag-pill " + (backend === "debrid" ? "tag-req" : "tag-opt");
+      document.getElementById("customAddonsBox").classList.toggle("required", backend === "debrid");
+      document.getElementById("debridBuildersWrap").style.display =
+        backend === "debrid" || parseAddonLines().length > 0 ? "block" : "none";
 
       const providerList = document.getElementById("providerList");
       const customLines = parseAddonLines();
@@ -1204,9 +1369,72 @@ export function renderConfigurePage({
         : t("secSourcesHint");
     }
 
+    const KITSU_CATALOG_URL = "https://anime-kitsu.strem.fun";
+
+    const CATALOG_BUILDERS = [
+      {
+        name: "TMDB Discover+",
+        badge: "★ VI / 40+ Langs",
+        url: "https://tmdb-discover-plus.elfhosted.com/configure",
+        en: "Best all-round choice: localized titles, descriptions & genres (VI, ES, JP, KR...) + Netflix/Disney+/Apple TV+ shelves.",
+        vi: "Khuyên dùng số 1: tên phim, mô tả & thể loại Tiếng Việt (hỗ trợ 40+ ngôn ngữ) + kệ Netflix, Disney+, Apple TV+.",
+      },
+      {
+        name: "TMDB Addon (ElfHosted)",
+        badge: "TMDB + RPDB",
+        url: "https://tmdb.elfhosted.com/configure",
+        en: "Classic localized TMDB metadata, AI search & optional IMDb/Rotten Tomatoes rating posters.",
+        vi: "Kho TMDB đa ngôn ngữ kinh điển, tìm kiếm thông minh & hỗ trợ poster gắn điểm IMDb.",
+      },
+      {
+        name: "AIOLists",
+        badge: "All-in-One",
+        url: "https://aiolists.elfhosted.com/configure",
+        en: "Combine TMDB, Trakt, MDBList, Letterboxd & AniList into a single organized catalog.",
+        vi: "Gom TMDB, Trakt, MDBList, Letterboxd & AniList vào cùng 1 kho phim gọn gàng.",
+      },
+      {
+        name: "Streaming Catalogs",
+        badge: "Netflix · Max",
+        url: "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/configure",
+        en: "Curated shelves by streaming platform (Netflix, Disney+, Max, Prime Video, Apple TV+).",
+        vi: "Tách riêng kệ phim theo từng nền tảng (Netflix, Disney+, Max, Prime Video, Apple TV+).",
+      },
+      {
+        name: "Trakt TV",
+        badge: "Lists & Trends",
+        url: "https://trakt.dexter21767.com/configure",
+        en: "Trending, popular & your personal Trakt watchlists.",
+        vi: "Bảng xếp hạng thịnh hành & danh sách Trakt cá nhân của bạn.",
+      },
+    ];
+
+    function renderCatalogBuilders() {
+      const grid = document.getElementById("catalogDirGrid");
+      if (!grid) return;
+      grid.innerHTML = "";
+      for (const item of CATALOG_BUILDERS) {
+        const a = document.createElement("a");
+        a.className = "dir-card";
+        a.href = item.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        const desc = currentLang === "vi" ? item.vi : item.en;
+        a.innerHTML = \`
+          <div class="dir-card-top">
+            <span>↗ \${escapeDom(item.name)}</span>
+            <span class="tag-pill tag-rec">\${escapeDom(item.badge)}</span>
+          </div>
+          <div class="dir-card-desc">\${escapeDom(desc)}</div>
+        \`;
+        grid.appendChild(a);
+      }
+    }
+
     function updateCatalogVisibility() {
       const mode = document.getElementById("catalogMode").value;
       document.getElementById("customCatalogWrap").style.display = mode === "custom" ? "block" : "none";
+      document.getElementById("catalogPromoTip").style.display = mode === "cinemeta" ? "flex" : "none";
     }
 
     function parseAddonLines() {
@@ -1221,6 +1449,12 @@ export function renderConfigurePage({
       const backend = getSelectedBackend();
       const catalogMode = document.getElementById("catalogMode").value;
       const customCatUrl = document.getElementById("jellyfinCatalogUrl").value.trim();
+      const resolvedCatalogUrl =
+        catalogMode === "kitsu"
+          ? KITSU_CATALOG_URL
+          : catalogMode === "custom" && customCatUrl
+            ? customCatUrl
+            : STATE.defaultCinemetaUrl;
       const payload = {
         streamBackend: backend,
         streamMode: document.getElementById("streamMode").value,
@@ -1230,8 +1464,7 @@ export function renderConfigurePage({
         torrserverPublicUrl: document.getElementById("torrserverPublicUrl").value.trim(),
         torrserverUsername: document.getElementById("torrserverUsername").value.trim(),
         torrentAddons: parseAddonLines(),
-        jellyfinCatalogUrl:
-          catalogMode === "custom" && customCatUrl ? customCatUrl : STATE.defaultCinemetaUrl,
+        jellyfinCatalogUrl: resolvedCatalogUrl,
         enableCatalogProxy: document.getElementById("enableCatalogProxy").checked,
         enableSkipIntro: document.getElementById("enableSkipIntro").checked,
         jellyfinServerName: document.getElementById("jellyfinServerName").value.trim(),
@@ -1559,6 +1792,7 @@ export function renderConfigurePage({
         document.getElementById("torrPassLblSpan").textContent = t("torrPassSaved");
       }
       renderProviders();
+      renderCatalogBuilders();
       rebuildAutoSubDropdown();
       renderStatusPills(lastServerDiag);
       updateUrls();
@@ -1579,10 +1813,15 @@ export function renderConfigurePage({
       document.getElementById("torrserverPassword").value = "";
       document.getElementById("torrentAddons").value = (serverObj.torrentAddons || []).join("\\n");
 
-      const catUrl = serverObj.jellyfinCatalogUrl || STATE.defaultCinemetaUrl;
+      const catUrl = (serverObj.jellyfinCatalogUrl || STATE.defaultCinemetaUrl).replace(/\\/+$/, "");
       const isDefaultCat = catUrl === STATE.defaultCinemetaUrl;
-      document.getElementById("catalogMode").value = isDefaultCat ? "cinemeta" : "custom";
-      document.getElementById("jellyfinCatalogUrl").value = isDefaultCat ? "" : catUrl;
+      const isKitsuCat = catUrl === KITSU_CATALOG_URL;
+      document.getElementById("catalogMode").value = isDefaultCat
+        ? "cinemeta"
+        : isKitsuCat
+          ? "kitsu"
+          : "custom";
+      document.getElementById("jellyfinCatalogUrl").value = isDefaultCat || isKitsuCat ? "" : catUrl;
       document.getElementById("jellyfinServerName").value = serverObj.jellyfinServerName || "";
       document.getElementById("enableSkipIntro").checked = serverObj.enableSkipIntro !== false;
       document.getElementById("enableCatalogProxy").checked = Boolean(serverObj.enableCatalogProxy);
@@ -1722,6 +1961,11 @@ export function renderConfigurePage({
         r.addEventListener("change", updateUrls);
       });
       document.getElementById("catalogMode").addEventListener("change", updateUrls);
+      document.getElementById("switchCustomCatBtn").addEventListener("click", () => {
+        document.getElementById("catalogMode").value = "custom";
+        updateUrls();
+        document.getElementById("jellyfinCatalogUrl").focus();
+      });
       document.getElementById("subLangs").addEventListener("change", () => {
         const isCustom = document.getElementById("subLangs").value === "custom";
         document.getElementById("customLangsWrap").style.display = isCustom ? "flex" : "none";
