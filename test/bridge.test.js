@@ -13,6 +13,7 @@ import {
   computeReleaseMatchBonus,
 } from "../src/upstream.js";
 import { SingleFlightCache } from "../src/utils.js";
+import { encodeImdbItemId } from "../src/jellyfin/ids.js";
 
 function listenOnEphemeralPort(server) {
   return new Promise((resolve) => {
@@ -980,7 +981,22 @@ describe("CineBridge end-to-end", () => {
         return;
       }
       if (u.pathname.startsWith("/stream/") && u.searchParams.has("stat")) {
+        const link = u.searchParams.get("link") || "";
         res.writeHead(200, { "Content-Type": "application/json" });
+        if (link.includes(SAMPLE_HASH_1)) {
+          // TorrServer sorts `file_stats` alphabetically: Cover.jpg=1, README.txt=2, Movie.mkv=3
+          // even though Torrentio reported raw `.torrent` `fileIdx: 0`!
+          res.end(
+            JSON.stringify({
+              file_stats: [
+                { id: 1, path: "Matrix/Cover.jpg", length: 50_000 },
+                { id: 2, path: "Matrix/README.txt", length: 1_000 },
+                { id: 3, path: "Matrix/The.Matrix.1999.2160p.REMUX.mkv", length: 2_500_000_000 },
+              ],
+            })
+          );
+          return;
+        }
         res.end(
           JSON.stringify({
             file_stats: [
@@ -1048,6 +1064,9 @@ describe("CineBridge end-to-end", () => {
       SUBTITLE_ADDONS: esSubUrl,
       PREFERRED_SUB_LANGS: "spa,eng",
       BILINGUAL_MODE: "l2-l1",
+      ENABLE_JELLYFIN_API: "true",
+      JELLYFIN_CATALOG_URL: catalogAddonUrl,
+      JELLYFIN_FALLBACK_CATALOG_URL: catalogAddonUrl,
       ENABLE_OPENSUBTITLES_DIRECT: "false",
       ENABLE_SKIP_INTRO: "false",
       LOG_LEVEL: "silent",
@@ -1070,6 +1089,42 @@ describe("CineBridge end-to-end", () => {
       assert.equal(await rangeRes.text(), "0123456789");
       assert.equal(lastTorrIndex, "2"); // Episode 2 -> TorrServer 1-based index=2!
       assert.ok(lastTorrAuth.startsWith("Basic "));
+
+      // 1b. Movie where Torrentio gave raw `fileIdx: 0` while TorrServer alphabetically put
+      // Cover.jpg at id=1, README.txt at id=2, Movie.mkv at id=3 -> MUST resolve to index=3!
+      const mData = await (
+        await fetch(`${bridgeUrl}/${SECRET}/stream/movie/tt0133093.json`)
+      ).json();
+      assert.ok(mData.streams[0].url.includes("/auto/"));
+      const movieRangeRes = await fetch(mData.streams[0].url, { headers: { Range: "bytes=0-9" } });
+      assert.equal(movieRangeRes.status, 206);
+      assert.equal(lastTorrIndex, "3"); // Must NOT stream Cover.jpg (index=1)!
+
+      // 1c. Same check via Swiftfin Jellyfin `/jf` PlaybackInfo -> /Videos/:id/stream!
+      const authRes = await (
+        await fetch(`${bridgeUrl}/jf/Users/AuthenticateByName`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ Username: "admin", Pw: SECRET }),
+        })
+      ).json();
+      const jfHeaders = { "X-Emby-Token": authRes.AccessToken };
+      const jfMovieId = encodeImdbItemId("movie", "tt0133093");
+      const pbInfo = await (
+        await fetch(`${bridgeUrl}/jf/Items/${jfMovieId}/PlaybackInfo`, {
+          method: "POST",
+          headers: { ...jfHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        })
+      ).json();
+      const msId = pbInfo.MediaSources[0].Id;
+      lastTorrIndex = "";
+      const jfStreamRes = await fetch(
+        `${bridgeUrl}/jf/Videos/${jfMovieId}/stream?static=true&MediaSourceId=${msId}`,
+        { headers: { ...jfHeaders, Range: "bytes=0-9" } }
+      );
+      assert.equal(jfStreamRes.status, 206);
+      assert.equal(lastTorrIndex, "3"); // Swiftfin also plays Movie.mkv (index=3), NOT Cover.jpg!
 
       // 2. Global bilingual subtitle pair: Spanish + English (`EN+ES`)!
       const subData = await (

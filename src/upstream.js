@@ -1118,9 +1118,15 @@ export class UpstreamAggregator {
 
       let playUrl = "";
 
+      // TorrServer sorts `file_stats` alphabetically by path rather than preserving
+      // raw `.torrent` `info.files[]` order, so never trust upstream `fileIdx` blindly —
+      // always resolve via `/play/.../auto/...` (+ `fn` hint) on click (cached single-flight).
+      const mustResolveIndex =
+        stremioClient.backend === "torrserver" || fileIdx === null;
+
       if (this.config.streamMode === "direct") {
         const publicBase = stremioClient.getPublicBaseUrl();
-        if (fileIdx !== null) {
+        if (!mustResolveIndex) {
           playUrl = stremioClient.buildEngineStreamUrl(
             publicBase,
             infoHash,
@@ -1144,11 +1150,11 @@ export class UpstreamAggregator {
           playUrl = u.toString();
         }
       } else {
-        const idxSegment = fileIdx !== null ? String(fileIdx) : "auto";
+        const idxSegment = mustResolveIndex ? "auto" : String(fileIdx);
         const u = new URL(
           `${addonPublicBase}/${encodedToken}/play/${encodedType}/${encodedId}/${infoHash}/${idxSegment}/${encodeURIComponent(safeFilename)}`
         );
-        if (filenameHint && fileIdx === null) u.searchParams.set("fn", filenameHint);
+        if (filenameHint && mustResolveIndex) u.searchParams.set("fn", filenameHint);
         playUrl = u.toString();
       }
 

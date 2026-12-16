@@ -2286,7 +2286,14 @@ export class JellyfinRouter {
       let fileIdx = msRecord.fileIdx;
       let finalFilename = msRecord.filename;
 
-      if (fileIdx === null || fileIdx === undefined || fileIdx < 0) {
+      // TorrServer sorts `file_stats` alphabetically by path (unlike raw `.torrent` `info.files[]`
+      // order reported by Torrentio), so always resolve exact 1-based TorrServer ID on Play (cached).
+      if (
+        this.stremioClient.backend === "torrserver" ||
+        fileIdx === null ||
+        fileIdx === undefined ||
+        fileIdx < 0
+      ) {
         if (
           msRecord.type === "movie" &&
           !msRecord.filenameHint &&
