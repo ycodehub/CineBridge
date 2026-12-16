@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeAddonBaseUrl, normalizeBaseUrl } from "./config.js";
+import { normalizeLang } from "./utils.js";
 
 export const DEFAULT_CINEMETA_URL = "https://v3-cinemeta.strem.io";
 export const VALID_STREAM_BACKENDS = ["stremio", "torrserver", "debrid"];
@@ -97,6 +98,7 @@ export function getDefaultPreferences(config) {
     maxStreams: config.maxStreams,
     sources: [...config.defaultTorrentSources],
     subLangs: [...config.preferredSubLangs],
+    preferredAudioLang: config.preferredAudioLang || "",
     subLabelMode: config.subLabelMode,
     bilingualMode: config.bilingualMode,
     bilingualAuto: config.bilingualAuto,
@@ -130,6 +132,17 @@ export function applyRuntimeDefaults(config, prefs) {
   }
   if (Array.isArray(prefs.subLangs) && prefs.subLangs.length > 0) {
     config.preferredSubLangs = [...prefs.subLangs];
+  }
+  if (typeof prefs.preferredAudioLang === "string") {
+    const cleaned = prefs.preferredAudioLang.trim().toLowerCase();
+    if (!cleaned || ["default", "auto", "none", "off"].includes(cleaned)) {
+      config.preferredAudioLang = "";
+    } else {
+      const norm = normalizeLang(cleaned);
+      if (norm && norm !== "und" && /^[a-z]{3}$/.test(norm)) {
+        config.preferredAudioLang = norm;
+      }
+    }
   }
   if (VALID_SUB_LABEL_SET.has(prefs.subLabelMode)) config.subLabelMode = prefs.subLabelMode;
   if (VALID_BILINGUAL_SET.has(prefs.bilingualMode)) config.bilingualMode = prefs.bilingualMode;
@@ -167,6 +180,7 @@ export function getServerSettings(config, { includeSecrets = false } = {}) {
     jellyfinMaxViews: Number(config.jellyfinMaxViews) || 15,
     enableCatalogProxy: Boolean(config.enableCatalogProxy),
     catalogProxyUrl: config.catalogProxyUrl || "",
+    enableMediaProbe: config.enableMediaProbe !== false,
     enableSkipIntro: config.enableSkipIntro !== false,
     jellyfinServerName: config.jellyfinServerName || "",
     addonName: config.addonName || "CineBridge",
@@ -330,6 +344,10 @@ export function validateAndNormalizeServerSettings(raw, config) {
     }
   }
 
+  if (raw.enableMediaProbe !== undefined) {
+    next.enableMediaProbe = Boolean(raw.enableMediaProbe);
+  }
+
   if (raw.enableSkipIntro !== undefined) {
     next.enableSkipIntro = Boolean(raw.enableSkipIntro);
   }
@@ -429,6 +447,9 @@ export function applyServerSettings(config, settings) {
   }
   if (typeof settings.catalogProxyUrl === "string") {
     config.catalogProxyUrl = settings.catalogProxyUrl;
+  }
+  if (typeof settings.enableMediaProbe === "boolean") {
+    config.enableMediaProbe = settings.enableMediaProbe;
   }
   if (typeof settings.enableSkipIntro === "boolean") {
     config.enableSkipIntro = settings.enableSkipIntro;
@@ -610,6 +631,18 @@ export function parseConfigSegment(segment, config) {
           .map((v) => v.trim())
           .filter((v) => /^[a-z]{2,3}$/.test(v));
         if (list.length > 0) prefs.subLangs = [...new Set(list)].slice(0, 5);
+        break;
+      }
+      case "audioLang": {
+        const v = rawVal.toLowerCase().trim();
+        if (!v || ["default", "auto", "none", "off"].includes(v)) {
+          prefs.preferredAudioLang = "";
+        } else if (/^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$/.test(v)) {
+          const norm = normalizeLang(v);
+          if (norm && norm !== "und" && /^[a-z]{3}$/.test(norm)) {
+            prefs.preferredAudioLang = norm;
+          }
+        }
         break;
       }
       case "subMode": {

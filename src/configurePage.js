@@ -777,6 +777,7 @@ export function renderConfigurePage({
       <div class="toast" id="catalogTestToast"></div>
 
       <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="enableMediaProbe" /> <span data-i18n="mediaProbeLbl"></span></label>
         <label class="toggle"><input type="checkbox" id="enableSkipIntro" /> <span data-i18n="skipIntroLbl"></span></label>
         <label class="toggle"><input type="checkbox" id="enableCatalogProxy" /> <span data-i18n="catalogProxyLbl"></span></label>
       </div>
@@ -849,6 +850,25 @@ export function renderConfigurePage({
     <div class="card" id="card-subtitles">
       <h2 data-i18n="secSubtitles"></h2>
       <div class="row">
+        <label class="field">
+          <span data-i18n="audioLangLabel"></span>
+          <select id="preferredAudioLang">
+            <option value="" data-i18n="audioLangDefault"></option>
+            <option value="vie">Vietnamese (vie)</option>
+            <option value="eng">English (eng)</option>
+            <option value="jpn">Japanese (jpn)</option>
+            <option value="kor">Korean (kor)</option>
+            <option value="zho">Chinese (zho)</option>
+            <option value="spa">Spanish (spa)</option>
+            <option value="fra">French (fra)</option>
+            <option value="deu">German (deu)</option>
+            <option value="rus">Russian (rus)</option>
+            <option value="ita">Italian (ita)</option>
+            <option value="por">Portuguese (por)</option>
+            <option value="hin">Hindi (hin)</option>
+            <option value="tha">Thai (tha)</option>
+          </select>
+        </label>
         <label class="field">
           <span data-i18n="langsLabel"></span>
           <select id="subLangs">
@@ -1034,6 +1054,7 @@ export function renderConfigurePage({
         catDirTitle: "✨ Don't have a Catalog Addon yet? Create 1 or more free in 30 seconds:",
         catDirSteps: "1. Open any builder below and choose your language / shelves  →  2. Copy its Manifest URL (right-click Install → Copy Link)  →  3. Paste 1 per line above, click Test All Catalogs, then Save!",
         jfServerNameLbl: "Jellyfin Display Name (Swiftfin / Infuse)",
+        mediaProbeLbl: "Auto-probe real multi-audio tracks inside MKV / MP4 files (Swiftfin / Streamyfin / Infuse)",
         skipIntroLbl: "Enable native Skip Intro & Credits (TheIntroDB v2)",
         catalogProxyLbl: "Also proxy this Catalog in Stremio Addon (1-URL all-in-one for Reelo/Vidi)",
         catalogHint: "Applies instantly to Jellyfin (/jf) and Stremio Catalog Proxy — clears catalog cache automatically with zero restart.",
@@ -1057,7 +1078,9 @@ export function renderConfigurePage({
         secSources: "🌐 Parallel P2P Torrent Scrapers",
         secSourcesHint: "Protected by Soft-Deadline (1.2s grace after first responder) & Circuit Breaker so slow/down scrapers never stall playback.",
         secSourcesDebridNote: "Debrid mode active: CineBridge queries your Custom/Debrid Addon URLs directly and skips public P2P scrapers.",
-        secSubtitles: "💬 4. Subtitles & Real-Time Global Bilingual Merge",
+        secSubtitles: "🎧 4. Multi-Audio & Real-Time Global Bilingual Subtitles",
+        audioLangLabel: "Preferred Audio Track Language (Multi-Audio)",
+        audioLangDefault: "Container Default (keep original track)",
         langsLabel: "Subtitle Languages (1st, 2nd)",
         langsCustomOpt: "Custom ISO 639-2 codes...",
         customLangsLabel: "Custom codes (comma-separated, e.g. tha,eng)",
@@ -1157,6 +1180,7 @@ export function renderConfigurePage({
         catDirTitle: "✨ Chưa có sẵn Addon Kho phim? Tạo miễn phí trong 30 giây tại các nguồn uy tín:",
         catDirSteps: "1. Bấm mở 1 hoặc nhiều trang dưới để chọn ngôn ngữ (vd Vietnamese) & kệ phim  →  2. Copy link Manifest (chuột phải Install → Copy Link)  →  3. Dán mỗi dòng 1 link vào ô trên, bấm Test rồi Lưu!",
         jfServerNameLbl: "Tên hiển thị máy chủ Jellyfin (trên Swiftfin / Infuse)",
+        mediaProbeLbl: "Tự đọc danh sách đa luồng âm thanh thật trong file MKV / MP4 (chọn tiếng trên Swiftfin / Infuse)",
         skipIntroLbl: "Bật nút Bỏ qua Intro / Credits tự động (TheIntroDB v2)",
         catalogProxyLbl: "Bật Catalog Proxy cho Stremio Addon (1 link duy nhất cho Reelo/Vidi)",
         catalogHint: "Áp dụng ngay lập tức cho Jellyfin (/jf) và Stremio Catalog Proxy — tự xóa cache kho phim cũ mà không phải khởi động lại Docker.",
@@ -1180,7 +1204,9 @@ export function renderConfigurePage({
         secSources: "🌐 Nguồn quét Torrent song song (P2P)",
         secSourcesHint: "Bảo vệ bởi Soft-Deadline (chờ tối đa 1.2s sau nguồn nhanh nhất) & Circuit Breaker để không bao giờ bị treo.",
         secSourcesDebridNote: "Đang bật chế độ Debrid: CineBridge gọi thẳng các link Debrid Addon ở mục 1 và bỏ qua nguồn P2P công cộng.",
-        secSubtitles: "💬 4. Phụ đề & Ghép Song ngữ thời gian thực",
+        secSubtitles: "🎧 4. Âm thanh Đa luồng & Phụ đề Song ngữ thời gian thực",
+        audioLangLabel: "Ngôn ngữ luồng âm thanh ưu tiên (Phim nhiều bản tiếng)",
+        audioLangDefault: "Mặc định của file gốc (giữ nguyên track chính)",
         langsLabel: "Ngôn ngữ phụ đề (Ngôn ngữ 1, Ngôn ngữ 2)",
         langsCustomOpt: "Tự nhập mã ISO 639-2 khác...",
         customLangsLabel: "Mã ISO cách nhau bằng dấu phẩy (vd: tha,eng)",
@@ -1487,6 +1513,7 @@ export function renderConfigurePage({
         jellyfinCatalogUrl: resolvedCatalogUrls[0],
         jellyfinMaxViews: Number.parseInt(document.getElementById("jellyfinMaxViews").value, 10) || 15,
         enableCatalogProxy: document.getElementById("enableCatalogProxy").checked,
+        enableMediaProbe: document.getElementById("enableMediaProbe").checked,
         enableSkipIntro: document.getElementById("enableSkipIntro").checked,
         jellyfinServerName: document.getElementById("jellyfinServerName").value.trim(),
       };
@@ -1505,6 +1532,7 @@ export function renderConfigurePage({
       const noAv1 = document.getElementById("excludeAv1").checked ? "1" : "0";
       const fb = document.getElementById("fallbackOnEmpty").checked ? "1" : "0";
       const langs = getSelectedSubLangs().join(",");
+      const audioLang = document.getElementById("preferredAudioLang").value || "";
       const subMode = document.getElementById("subLabelMode").value;
       const bi = document.getElementById("bilingualMode").value;
       const biAuto = document.getElementById("bilingualAuto").value || "none";
@@ -1524,6 +1552,7 @@ export function renderConfigurePage({
         \`fb=\${fb}\`,
         \`src=\${src.join(",") || "torrentio"}\`,
         \`langs=\${langs}\`,
+        \`audioLang=\${audioLang || "default"}\`,
         \`subMode=\${subMode}\`,
         \`bi=\${bi}\`,
         \`biAuto=\${biAuto}\`,
@@ -1845,6 +1874,7 @@ export function renderConfigurePage({
       const mvStr = String(serverObj.jellyfinMaxViews || 15);
       maxViewsSel.value = [...maxViewsSel.options].some((o) => o.value === mvStr) ? mvStr : "15";
       document.getElementById("jellyfinServerName").value = serverObj.jellyfinServerName || "";
+      document.getElementById("enableMediaProbe").checked = serverObj.enableMediaProbe !== false;
       document.getElementById("enableSkipIntro").checked = serverObj.enableSkipIntro !== false;
       document.getElementById("enableCatalogProxy").checked = Boolean(serverObj.enableCatalogProxy);
 
@@ -1859,6 +1889,12 @@ export function renderConfigurePage({
       document.getElementById("maxStreams").value = String(prefsObj.maxStreams ?? 30);
       document.getElementById("excludeAv1").checked = Boolean(prefsObj.excludeAv1);
       document.getElementById("fallbackOnEmpty").checked = prefsObj.fallbackOnEmpty !== false;
+
+      const audioLangSel = document.getElementById("preferredAudioLang");
+      const audioLangVal = prefsObj.preferredAudioLang || "";
+      audioLangSel.value = [...audioLangSel.options].some((o) => o.value === audioLangVal)
+        ? audioLangVal
+        : "";
 
       const langsStr = (prefsObj.subLangs || ["eng"]).join(",");
       const langSelect = document.getElementById("subLangs");

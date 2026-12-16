@@ -43,6 +43,7 @@ import {
 import { parseConfigSegment } from "../presets.js";
 import { filterAndSortStreamItems } from "../formatter.js";
 import { extractReleaseProfile, isBilingualAutoSetting } from "../upstream.js";
+import { probeMediaBuffer, probeMediaUrl } from "../mediaProbe.js";
 import {
   SingleFlightCache,
   normalizeLang,
@@ -116,6 +117,66 @@ function buildCompactMediaSourceName(entry) {
   return parts.join(" · ");
 }
 
+function pickBestAudioStreamByLang(audioStreams, targetLang) {
+  if (!Array.isArray(audioStreams) || audioStreams.length === 0 || !targetLang) return null;
+  const normTarget = normalizeLang(targetLang);
+  if (!normTarget || normTarget === "und") return null;
+
+  const matches = audioStreams.filter((s) => normalizeLang(s.Language) === normTarget);
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+
+  // Prefer main (non-commentary) tracks over commentary tracks
+  const nonCommentary = matches.filter(
+    (s) => !/\bcommentary\b/i.test(`${s.Title || ""} ${s.DisplayTitle || ""}`)
+  );
+  return nonCommentary[0] || matches[0];
+}
+
+function isPrivateOrLoopbackIp(ip) {
+  const raw = String(ip || "").replace(/^::ffff:/i, "").trim();
+  if (!raw) return true;
+  if (raw === "::1" || raw === "localhost" || raw.startsWith("127.")) return true;
+  if (raw.startsWith("10.") || raw.startsWith("192.168.")) return true;
+  const m172 = /^172\.(\d{1,3})\./.exec(raw);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return /^f[cd][0-9a-f]{2}:/i.test(raw);
+}
+
+function extractClientIp(req) {
+  const remoteIp = String(req.socket?.remoteAddress || "").trim();
+  if (isPrivateOrLoopbackIp(remoteIp)) {
+    const xff = req.headers["x-forwarded-for"];
+    const firstXff = (Array.isArray(xff) ? xff[0] : String(xff || ""))
+      .split(",")[0]
+      .trim()
+      .slice(0, 64);
+    if (firstXff) return firstXff;
+    const xReal = String(req.headers["x-real-ip"] || "").trim().slice(0, 64);
+    if (xReal) return xReal;
+  }
+  return (remoteIp || "unknown").slice(0, 64);
+}
+
+function raceWithTimeout(promise, timeoutMs) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), Math.max(100, timeoutMs));
+    timer.unref?.();
+    Promise.resolve(promise)
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+  });
+}
+
 export class JellyfinRouter {
   constructor(config, { stremioClient, upstream, logger = console }) {
     this.config = config;
@@ -139,6 +200,53 @@ export class JellyfinRouter {
     this.itemSourcesCache = new SingleFlightCache(300_000, 500);
     // Tracks recently pre-warmed next episodes so we pre-warm each episode at most once
     this.prewarmedNextEp = new SingleFlightCache(1_800_000, 200);
+    // Caches real probed MKV/MP4 container tracks per source (TTL 6h) with single-flight dedupe
+    this.mediaProbeCache = new SingleFlightCache(21_600_000, 2000);
+    // Short cooldown (60s) after a failed/timed-out probe so cold torrents never stall repeat requests
+    this.probeFailCooldown = new SingleFlightCache(60_000, 2000);
+    // Bounded per-IP brute-force protection for /Users/AuthenticateByName (10 failures / 5 min)
+    this.authFailures = new Map();
+    this.authRateLimitMax = Number(config.jellyfinAuthMaxAttempts) || 10;
+    this.authRateLimitWindowMs = Number(config.jellyfinAuthWindowMs) || 300_000;
+  }
+
+  _checkAuthRateLimit(clientIp) {
+    const now = Date.now();
+    const entry = this.authFailures.get(clientIp);
+    if (!entry) return { blocked: false, retryAfterSec: 0 };
+    if (now >= entry.resetAt) {
+      this.authFailures.delete(clientIp);
+      return { blocked: false, retryAfterSec: 0 };
+    }
+    if (entry.count >= this.authRateLimitMax) {
+      return {
+        blocked: true,
+        retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+      };
+    }
+    return { blocked: false, retryAfterSec: 0 };
+  }
+
+  _recordAuthFailure(clientIp) {
+    const now = Date.now();
+    const prev = this.authFailures.get(clientIp);
+    let next;
+    if (prev && now < prev.resetAt) {
+      next = { count: prev.count + 1, resetAt: prev.resetAt };
+    } else {
+      next = { count: 1, resetAt: now + this.authRateLimitWindowMs };
+    }
+    if (this.authFailures.has(clientIp)) {
+      this.authFailures.delete(clientIp);
+    } else if (this.authFailures.size >= 1000) {
+      const oldest = this.authFailures.keys().next().value;
+      if (oldest !== undefined) this.authFailures.delete(oldest);
+    }
+    this.authFailures.set(clientIp, next);
+  }
+
+  _clearAuthFailure(clientIp) {
+    this.authFailures.delete(clientIp);
   }
 
   get serverName() {
@@ -150,6 +258,8 @@ export class JellyfinRouter {
     this.prewarmedNextEp.store.clear();
     if (backendChanged || addonsChanged) {
       this.mediaSourceCache.store.clear();
+      this.mediaProbeCache.store.clear();
+      this.probeFailCooldown.store.clear();
     }
     if (catalogChanged) {
       this.metadata.clearCatalogCaches();
@@ -234,13 +344,20 @@ export class JellyfinRouter {
   /**
    * Computes `DefaultSubtitleStreamIndex` / `DefaultAudioStreamIndex` on cloned MediaSources
    * without mutating cached DTOs, honoring:
-   * 1. Explicit `SubtitleStreamIndex` from `POST /PlaybackInfo`
-   * 2. Saved `User.Configuration` (`SubtitleMode`, `SubtitleLanguagePreference`)
-   * 3. URL config `bilingualAuto` (`en` | `vi`)
+   * - Audio:
+   *   1. Explicit `AudioStreamIndex` from `GET|POST /PlaybackInfo`
+   *   2. Remembered item / series audio selection (when `RememberAudioSelections` is true)
+   *   3. Saved `User.Configuration.AudioLanguagePreference` (when `PlayDefaultAudioTrack === false`)
+   *   4. CineBridge configured `preferredAudioLang` (`PREFERRED_AUDIO_LANG` / `cfg:audioLang=...`)
+   *   5. Container default audio track (`IsDefault === true`) or tie-breaker `AudioLanguagePreference`
+   * - Subtitles:
+   *   1. Explicit `SubtitleStreamIndex` from `POST /PlaybackInfo`
+   *   2. Saved `User.Configuration` (`SubtitleMode`, `SubtitleLanguagePreference`)
+   *   3. URL config `bilingualAuto` (`en` | `vi` | `bi-l1` | `bi-l2` | ISO 639-2)
    */
   _applyStreamPreferences(
     mediaSources,
-    { requestedSubIndex = null, requestedAudioIndex = null, prefs = null } = {}
+    { requestedSubIndex = null, requestedAudioIndex = null, prefs = null, rememberedAudio = null } = {}
   ) {
     if (!Array.isArray(mediaSources) || mediaSources.length === 0) return [];
     const userCfg = this.metadata.getUserConfig();
@@ -249,6 +366,17 @@ export class JellyfinRouter {
       ? normalizeLang(userCfg.SubtitleLanguagePreference)
       : "";
     const biAuto = prefs?.bilingualAuto || "none";
+
+    const playDefaultAudio = userCfg.PlayDefaultAudioTrack !== false;
+    const rememberAudio = userCfg.RememberAudioSelections !== false;
+    const userPrefAudioLang = userCfg.AudioLanguagePreference
+      ? normalizeLang(userCfg.AudioLanguagePreference)
+      : "";
+    const rawCfgAudioLang = String(prefs?.preferredAudioLang || "").trim().toLowerCase();
+    const cfgPrefAudioLang =
+      rawCfgAudioLang && rawCfgAudioLang !== "default" && rawCfgAudioLang !== "auto"
+        ? normalizeLang(rawCfgAudioLang)
+        : "";
 
     return mediaSources.map((ms) => {
       const streams = Array.isArray(ms.MediaStreams) ? ms.MediaStreams : [];
@@ -296,10 +424,59 @@ export class JellyfinRouter {
         chosenSubIdx = subStreams[0].Index;
       }
 
-      const chosenAudioIdx =
-        requestedAudioIndex !== null && audioStreams.some((s) => s.Index === requestedAudioIndex)
-          ? requestedAudioIndex
-          : ms.DefaultAudioStreamIndex ?? 1;
+      // Audio stream selection in canonical priority order
+      let chosenAudioIdx = ms.DefaultAudioStreamIndex ?? 1;
+      if (audioStreams.length > 0) {
+        let picked = null;
+
+        // 1. Explicit client selection from PlaybackInfo
+        if (requestedAudioIndex !== null) {
+          picked = audioStreams.find((s) => s.Index === requestedAudioIndex) || null;
+        }
+
+        // 2. Remembered selection for this item or parent series (when enabled)
+        if (!picked && rememberAudio && rememberedAudio) {
+          const itemMem = rememberedAudio.item;
+          if (itemMem) {
+            if (
+              itemMem.mediaSourceId &&
+              itemMem.mediaSourceId === ms.Id &&
+              Number.isInteger(itemMem.audioIndex)
+            ) {
+              picked = audioStreams.find((s) => s.Index === itemMem.audioIndex) || null;
+            }
+            if (!picked && itemMem.language) {
+              picked = pickBestAudioStreamByLang(audioStreams, itemMem.language);
+            }
+          }
+          if (!picked && rememberedAudio.series?.language) {
+            picked = pickBestAudioStreamByLang(audioStreams, rememberedAudio.series.language);
+          }
+        }
+
+        // 3. Jellyfin User.Configuration.AudioLanguagePreference (when PlayDefaultAudioTrack is false)
+        if (!picked && !playDefaultAudio && userPrefAudioLang && userPrefAudioLang !== "und") {
+          picked = pickBestAudioStreamByLang(audioStreams, userPrefAudioLang);
+        }
+
+        // 4. CineBridge preferred audio language (configured in /configure, cfg:audioLang, or .env)
+        if (!picked && cfgPrefAudioLang && cfgPrefAudioLang !== "und") {
+          picked = pickBestAudioStreamByLang(audioStreams, cfgPrefAudioLang);
+        }
+
+        // 5. Container default audio track (or User.Configuration tie-breaker when none marked default)
+        if (!picked) {
+          picked = audioStreams.find((s) => s.IsDefault) || null;
+        }
+        if (!picked && userPrefAudioLang && userPrefAudioLang !== "und") {
+          picked = pickBestAudioStreamByLang(audioStreams, userPrefAudioLang);
+        }
+        if (!picked) {
+          picked = audioStreams[0];
+        }
+
+        chosenAudioIdx = picked.Index;
+      }
 
       return {
         ...ms,
@@ -530,6 +707,268 @@ export class JellyfinRouter {
     );
   }
 
+  _buildProbeKey(msRecord) {
+    if (!msRecord) return "";
+    if (msRecord.kind === "http" && msRecord.directUrl) {
+      return `http:${msRecord.directUrl}`;
+    }
+    const idxPart = Number.isInteger(msRecord.resolvedFileIdx)
+      ? String(msRecord.resolvedFileIdx)
+      : Number.isInteger(msRecord.fileIdx) && msRecord.fileIdx >= 0
+        ? String(msRecord.fileIdx)
+        : `fn:${msRecord.filenameHint || msRecord.filename || "auto"}`;
+    return `${this.stremioClient.backend}:${msRecord.infoHash}:${idxPart}`;
+  }
+
+  _buildMediaSourceFromRecord(msRecord, { probedMedia = null, jfPublicBase }) {
+    const dto = buildMediaSourceDto({
+      itemId: msRecord.itemId,
+      msid: msRecord.msid,
+      displayName: msRecord.displayName,
+      meta: msRecord.meta,
+      filename: msRecord.resolvedFilename || msRecord.filename,
+      runtimeTicks: msRecord.runtimeTicks,
+      apiKey: this.accessToken,
+      jfPublicBase,
+      subtitles: msRecord.subtitles || [],
+      probedMedia,
+    });
+
+    // Preserve previous subtitle index mapping so cached Detail-page DeliveryUrls never 404
+    // after container probing upgrades audio track counts and shifts external subtitle indices.
+    if (msRecord.subtitlesByIndex instanceof Map && msRecord.subtitlesByIndex.size > 0) {
+      if (!(msRecord.prevSubtitlesByIndex instanceof Map)) {
+        msRecord.prevSubtitlesByIndex = new Map();
+      }
+      for (const [idx, sub] of msRecord.subtitlesByIndex.entries()) {
+        msRecord.prevSubtitlesByIndex.set(idx, sub);
+      }
+    }
+
+    const nextSubMap = new Map();
+    const extSubStreams = dto.MediaStreams.filter((s) => s.Type === "Subtitle" && s.IsExternal);
+    extSubStreams.forEach((streamDto, idx) => {
+      const subItem = msRecord.subtitles?.[idx];
+      if (subItem) nextSubMap.set(streamDto.Index, subItem);
+    });
+    msRecord.subtitlesByIndex = nextSubMap;
+    msRecord.probedMedia = probedMedia || null;
+    if (probedMedia?.runtimeTicks > 0) {
+      msRecord.runtimeTicks = probedMedia.runtimeTicks;
+      this.runtimeCache.set(msRecord.itemId, probedMedia.runtimeTicks);
+    }
+
+    return dto;
+  }
+
+  _replaceCachedMediaSourceDto(itemId, upgradedDto) {
+    if (!itemId || !upgradedDto?.Id) return;
+    const prefix = `${itemId}|`;
+    for (const [key, entry] of this.itemSourcesCache.store.entries()) {
+      if (!key.startsWith(prefix) || !Array.isArray(entry?.value)) continue;
+      const idx = entry.value.findIndex((ms) => ms?.Id === upgradedDto.Id);
+      if (idx >= 0) {
+        const nextList = entry.value.slice();
+        nextList[idx] = upgradedDto;
+        entry.value = nextList;
+      }
+    }
+  }
+
+  async _probeMediaSourceRecord(msRecord, { timeoutMs = null } = {}) {
+    if (!msRecord || this.config.enableMediaProbe === false) {
+      return msRecord?.probedMedia || null;
+    }
+
+    const probeKey = this._buildProbeKey(msRecord);
+    if (!probeKey) return null;
+
+    const cached = this.mediaProbeCache.get(probeKey);
+    if (cached) return cached;
+    if (this.probeFailCooldown.get(probeKey)) return null;
+
+    const budgetMs = Math.max(
+      250,
+      Number(timeoutMs) || Number(this.config.mediaProbeTimeoutMs) || 3500
+    );
+
+    const probed = await this.mediaProbeCache.getOrLoad(
+      probeKey,
+      async () => {
+        const startedAt = Date.now();
+        try {
+          if (msRecord.kind === "http" && msRecord.directUrl) {
+            return await probeMediaUrl(msRecord.directUrl, {
+              headers: { "user-agent": this.config.userAgent },
+              timeoutMs: budgetMs,
+            });
+          }
+
+          if (msRecord.kind !== "torrent") return null;
+
+          let fileIdx = Number.isInteger(msRecord.resolvedFileIdx)
+            ? msRecord.resolvedFileIdx
+            : msRecord.fileIdx;
+          let finalFilename = msRecord.resolvedFilename || msRecord.filename;
+
+          if (
+            !Number.isInteger(msRecord.resolvedFileIdx) &&
+            (this.stremioClient.backend === "torrserver" ||
+              fileIdx === null ||
+              fileIdx === undefined ||
+              fileIdx < 0)
+          ) {
+            if (
+              msRecord.type === "movie" &&
+              !msRecord.filenameHint &&
+              this.stremioClient.backend === "stremio"
+            ) {
+              fileIdx = -1;
+            } else {
+              const resolved = await raceWithTimeout(
+                this.stremioClient.resolveFileIdx({
+                  infoHash: msRecord.infoHash,
+                  type: msRecord.type,
+                  id: msRecord.rawId,
+                  sources: msRecord.sources,
+                  filenameHint: msRecord.filenameHint,
+                }),
+                Math.min(budgetMs, 2500)
+              );
+              if (!resolved) return null;
+              fileIdx = resolved.fileIdx;
+              finalFilename = resolved.filename || finalFilename;
+              msRecord.resolvedFileIdx = fileIdx;
+              msRecord.resolvedFilename = finalFilename;
+            }
+          }
+
+          const remainingMs = budgetMs - (Date.now() - startedAt);
+          if (remainingMs < 150) return null;
+
+          const internalUrl = this.stremioClient.buildEngineStreamUrl(
+            this.stremioClient.getInternalBaseUrl(),
+            msRecord.infoHash,
+            fileIdx,
+            msRecord.sources,
+            finalFilename
+          );
+
+          return await probeMediaUrl(internalUrl, {
+            headers: this.stremioClient.getBackendAuthHeaders(),
+            timeoutMs: remainingMs,
+          });
+        } catch {
+          return null;
+        }
+      },
+      {
+        shouldCache: (r) =>
+          Boolean(r && (r.audioTracks?.length > 0 || r.videoTracks?.length > 0)),
+      }
+    );
+
+    if (!probed) {
+      this.probeFailCooldown.set(probeKey, true);
+      return null;
+    }
+
+    // Also cache under resolved fileIdx key if fileIdx was lazily resolved during probe
+    const resolvedKey = this._buildProbeKey(msRecord);
+    if (resolvedKey && resolvedKey !== probeKey) {
+      this.mediaProbeCache.set(resolvedKey, probed);
+    }
+
+    return probed;
+  }
+
+  async _upgradeMediaSourcesWithProbe(
+    mediaSources,
+    {
+      targetMsId = "",
+      jfPublicBase,
+      itemId = "",
+      activeProbe = false,
+      maxActiveProbes = 1,
+      timeoutMs = null,
+    } = {}
+  ) {
+    if (!Array.isArray(mediaSources) || mediaSources.length === 0) return [];
+    const upgraded = mediaSources.slice();
+
+    // Pass 1 (0ms synchronous): apply any already-cached container probe results
+    for (let i = 0; i < upgraded.length; i += 1) {
+      const ms = upgraded[i];
+      const msRecord = this.mediaSourceCache.get(ms.Id);
+      if (!msRecord) continue;
+      const probeKey = this._buildProbeKey(msRecord);
+      const cached = this.mediaProbeCache.get(probeKey) || msRecord.probedMedia;
+      if (cached && !msRecord._dtoMatchesProbe) {
+        const nextDto = this._buildMediaSourceFromRecord(msRecord, {
+          probedMedia: cached,
+          jfPublicBase,
+        });
+        msRecord._dtoMatchesProbe = true;
+        upgraded[i] = nextDto;
+        this._replaceCachedMediaSourceDto(itemId || msRecord.itemId, nextDto);
+      }
+    }
+
+    if (!activeProbe || this.config.enableMediaProbe === false) {
+      return upgraded;
+    }
+
+    // Pass 2 (bounded active probe): inspect only the targeted or primary source
+    const targetIndices = [];
+    if (targetMsId) {
+      const idx = upgraded.findIndex((ms) => ms.Id === targetMsId);
+      if (idx >= 0) targetIndices.push(idx);
+    } else {
+      for (let i = 0; i < Math.min(maxActiveProbes, upgraded.length); i += 1) {
+        targetIndices.push(i);
+      }
+    }
+
+    for (const idx of targetIndices) {
+      const ms = upgraded[idx];
+      const msRecord = this.mediaSourceCache.get(ms.Id);
+      if (!msRecord) continue;
+      const probeKey = this._buildProbeKey(msRecord);
+      if (this.mediaProbeCache.get(probeKey) && msRecord._dtoMatchesProbe) continue;
+
+      const probed = await this._probeMediaSourceRecord(msRecord, { timeoutMs });
+      if (probed) {
+        const nextDto = this._buildMediaSourceFromRecord(msRecord, {
+          probedMedia: probed,
+          jfPublicBase,
+        });
+        msRecord._dtoMatchesProbe = true;
+        upgraded[idx] = nextDto;
+        this._replaceCachedMediaSourceDto(itemId || msRecord.itemId, nextDto);
+      }
+    }
+
+    return upgraded;
+  }
+
+  _handlePassiveMediaSniff(msRecord, buf, totalSize, { jfPublicBase }) {
+    if (!msRecord || !buf || buf.length < 12) return;
+    const probeKey = this._buildProbeKey(msRecord);
+    if (!probeKey || this.mediaProbeCache.get(probeKey)) return;
+
+    const probed = probeMediaBuffer(buf, { totalFileSize: totalSize });
+    if (!probed) return;
+
+    this.mediaProbeCache.set(probeKey, probed);
+    this.probeFailCooldown.store.delete(probeKey);
+    const nextDto = this._buildMediaSourceFromRecord(msRecord, {
+      probedMedia: probed,
+      jfPublicBase,
+    });
+    msRecord._dtoMatchesProbe = true;
+    this._replaceCachedMediaSourceDto(msRecord.itemId, nextDto);
+  }
+
   /**
    * Builds and caches Jellyfin `MediaSources` (with external monolingual + bilingual subtitles)
    * for a decoded Movie or Episode item.
@@ -586,30 +1025,31 @@ export class JellyfinRouter {
             this.runtimeCache.set(decoded.id, runtimeTicks);
           }
 
-          this.mediaSourceCache.set(msid, {
+          const existing = this.mediaSourceCache.get(msid);
+          const msRecord = {
             kind: "http",
+            msid,
             itemId: decoded.id,
             type: decoded.stremioType,
             rawId: decoded.stremioId,
             directUrl: entry.stream.url,
+            displayName: buildCompactMediaSourceName(entry),
+            meta: entry.meta,
             filename: safeFilename,
             runtimeTicks: runtimeTicks || null,
             subtitles: entrySubs,
+            prevSubtitlesByIndex: existing?.subtitlesByIndex || existing?.prevSubtitlesByIndex || null,
+            probedMedia: null,
+            _dtoMatchesProbe: false,
+          };
+          const cachedProbe = this.mediaProbeCache.get(this._buildProbeKey(msRecord)) || null;
+          this.mediaSourceCache.set(msid, msRecord);
+          const dto = this._buildMediaSourceFromRecord(msRecord, {
+            probedMedia: cachedProbe,
+            jfPublicBase,
           });
-
-          mediaSources.push(
-            buildMediaSourceDto({
-              itemId: decoded.id,
-              msid,
-              displayName: buildCompactMediaSourceName(entry),
-              meta: entry.meta,
-              filename: safeFilename,
-              runtimeTicks,
-              apiKey: this.accessToken,
-              jfPublicBase,
-              subtitles: entrySubs,
-            })
-          );
+          msRecord._dtoMatchesProbe = Boolean(cachedProbe);
+          mediaSources.push(dto);
           continue;
         }
 
@@ -629,33 +1069,36 @@ export class JellyfinRouter {
           this.runtimeCache.set(decoded.id, runtimeTicks);
         }
 
-        this.mediaSourceCache.set(msid, {
+        const existing = this.mediaSourceCache.get(msid);
+        const msRecord = {
           kind: "torrent",
+          msid,
           itemId: decoded.id,
           type: decoded.stremioType,
           rawId: decoded.stremioId,
           infoHash: entry.infoHash,
           fileIdx: entry.fileIdx,
+          resolvedFileIdx: existing?.resolvedFileIdx,
+          resolvedFilename: existing?.resolvedFilename,
+          displayName: buildCompactMediaSourceName(entry),
+          meta: entry.meta,
           filename: safeFilename,
           filenameHint: entry.filenameHint,
           runtimeTicks: runtimeTicks || null,
           sources: normalizedSources,
           subtitles: entrySubs,
+          prevSubtitlesByIndex: existing?.subtitlesByIndex || existing?.prevSubtitlesByIndex || null,
+          probedMedia: null,
+          _dtoMatchesProbe: false,
+        };
+        const cachedProbe = this.mediaProbeCache.get(this._buildProbeKey(msRecord)) || null;
+        this.mediaSourceCache.set(msid, msRecord);
+        const dto = this._buildMediaSourceFromRecord(msRecord, {
+          probedMedia: cachedProbe,
+          jfPublicBase,
         });
-
-        mediaSources.push(
-          buildMediaSourceDto({
-            itemId: decoded.id,
-            msid,
-            displayName: buildCompactMediaSourceName(entry),
-            meta: entry.meta,
-            filename: safeFilename,
-            runtimeTicks,
-            apiKey: this.accessToken,
-            jfPublicBase,
-            subtitles: entrySubs,
-          })
-        );
+        msRecord._dtoMatchesProbe = Boolean(cachedProbe);
+        mediaSources.push(dto);
       }
 
       return mediaSources;
@@ -740,6 +1183,16 @@ export class JellyfinRouter {
     }
 
     if (lowerPath === "/users/authenticatebyname" && req.method === "POST") {
+      const clientIp = extractClientIp(req);
+      const limit = this._checkAuthRateLimit(clientIp);
+      if (limit.blocked) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        this._sendJson(req, res, 429, {
+          error: "Too many failed login attempts. Try again later.",
+        });
+        return;
+      }
+
       const body = await readJsonBody(req);
       const inputUser = String(body.Username ?? body.username ?? "").trim();
       const inputPw = String(body.Pw ?? body.pw ?? body.Password ?? body.password ?? "").trim();
@@ -748,10 +1201,12 @@ export class JellyfinRouter {
       const pwMatches = verifySecretToken(inputPw, this.password);
 
       if (!userMatches || !pwMatches) {
+        this._recordAuthFailure(clientIp);
         this._sendJson(req, res, 401, { error: "Invalid username or password" });
         return;
       }
 
+      this._clearAuthFailure(clientIp);
       const userDto = await this._buildCurrentUserDto();
 
       this._sendJson(req, res, 200, {
@@ -1062,6 +1517,15 @@ export class JellyfinRouter {
           { Name: "Vietnamese", Value: "vie" },
           { Name: "Japanese", Value: "jpn" },
           { Name: "Korean", Value: "kor" },
+          { Name: "Chinese", Value: "zho" },
+          { Name: "Spanish", Value: "spa" },
+          { Name: "French", Value: "fra" },
+          { Name: "German", Value: "deu" },
+          { Name: "Russian", Value: "rus" },
+          { Name: "Italian", Value: "ita" },
+          { Name: "Portuguese", Value: "por" },
+          { Name: "Hindi", Value: "hin" },
+          { Name: "Thai", Value: "tha" },
         ],
         SubtitleLanguages: [
           { Name: "Vietnamese", Value: "vie" },
@@ -1757,7 +2221,20 @@ export class JellyfinRouter {
           jfPublicBase,
           addonPublicBase,
         });
-        const mediaSources = this._applyStreamPreferences(rawSources, { prefs });
+        const topIsHttp =
+          rawSources[0] && this.mediaSourceCache.get(rawSources[0].Id)?.kind === "http";
+        const upgradedSources = await this._upgradeMediaSourcesWithProbe(rawSources, {
+          jfPublicBase,
+          itemId: dec.id,
+          activeProbe: Boolean(topIsHttp),
+          maxActiveProbes: 1,
+          timeoutMs: Math.min(this.config.mediaProbeTimeoutMs || 3500, 1500),
+        });
+        const rememberedAudio = this.metadata.getRememberedAudioSelection(dec.id);
+        const mediaSources = this._applyStreamPreferences(upgradedSources, {
+          prefs,
+          rememberedAudio,
+        });
         const dto = buildMovieOrSeriesDto({
           meta,
           type: "movie",
@@ -1808,7 +2285,20 @@ export class JellyfinRouter {
           jfPublicBase,
           addonPublicBase,
         });
-        const mediaSources = this._applyStreamPreferences(rawSources, { prefs });
+        const topIsHttp =
+          rawSources[0] && this.mediaSourceCache.get(rawSources[0].Id)?.kind === "http";
+        const upgradedSources = await this._upgradeMediaSourcesWithProbe(rawSources, {
+          jfPublicBase,
+          itemId: dec.id,
+          activeProbe: Boolean(topIsHttp),
+          maxActiveProbes: 1,
+          timeoutMs: Math.min(this.config.mediaProbeTimeoutMs || 3500, 1500),
+        });
+        const rememberedAudio = this.metadata.getRememberedAudioSelection(dec.id, dec.imdbId);
+        const mediaSources = this._applyStreamPreferences(upgradedSources, {
+          prefs,
+          rememberedAudio,
+        });
         const dto = buildEpisodeDto({
           seriesMeta: meta,
           video: video || { season: dec.season, episode: dec.episode },
@@ -2178,15 +2668,49 @@ export class JellyfinRouter {
         requestedMsId && mediaSources.some((ms) => ms.Id === requestedMsId)
           ? mediaSources.filter((ms) => ms.Id === requestedMsId)
           : mediaSources;
-      const filteredSources = this._applyStreamPreferences(matchedSources, {
+      const upgradedSources = await this._upgradeMediaSourcesWithProbe(matchedSources, {
+        targetMsId: requestedMsId,
+        jfPublicBase,
+        itemId: dec.id,
+        activeProbe: true,
+        maxActiveProbes: 1,
+      });
+      const rememberedAudio = this.metadata.getRememberedAudioSelection(
+        dec.id,
+        dec.kind === "episode" ? dec.imdbId : ""
+      );
+      const filteredSources = this._applyStreamPreferences(upgradedSources, {
         requestedSubIndex,
         requestedAudioIndex,
         prefs,
+        rememberedAudio,
       });
 
+      // Remember explicit audio track selection for resume & subsequent episodes
+      if (
+        requestedAudioIndex !== null &&
+        requestedAudioIndex >= 0 &&
+        this.metadata.getUserConfig().RememberAudioSelections !== false
+      ) {
+        const primaryMs = filteredSources[0];
+        const chosenTrack = primaryMs?.MediaStreams?.find(
+          (s) => s.Type === "Audio" && s.Index === requestedAudioIndex
+        );
+        if (primaryMs && chosenTrack) {
+          this.metadata.rememberAudioSelection(dec.id, {
+            seriesImdbId: dec.kind === "episode" ? dec.imdbId : "",
+            mediaSourceId: primaryMs.Id,
+            audioIndex: requestedAudioIndex,
+            language: chosenTrack.Language || "",
+          });
+        }
+      }
+
       if (this.config.logLevel !== "silent") {
+        const audioTracksCount =
+          filteredSources[0]?.MediaStreams?.filter((s) => s.Type === "Audio").length || 0;
         this.logger.info?.(
-          `[jellyfin] PlaybackInfo ${dec.stremioType}/${dec.stremioId} -> ${filteredSources.length} sources (subIdx=${filteredSources[0]?.DefaultSubtitleStreamIndex ?? -1})`
+          `[jellyfin] PlaybackInfo ${dec.stremioType}/${dec.stremioId} -> ${filteredSources.length} sources (audio=${filteredSources[0]?.DefaultAudioStreamIndex ?? -1}/${audioTracksCount}, subIdx=${filteredSources[0]?.DefaultSubtitleStreamIndex ?? -1})`
         );
       }
 
@@ -2207,10 +2731,12 @@ export class JellyfinRouter {
     if (subMatch && (req.method === "GET" || req.method === "HEAD")) {
       const msid = normalizeGuid(subMatch[2]);
       const streamIndex = Number.parseInt(subMatch[3], 10);
-      const subArrayIdx = streamIndex - 2; // Video=0, Audio=1, Subtitles=2..N
 
       const msRecord = this.mediaSourceCache.get(msid);
-      const subItem = msRecord?.subtitles?.[subArrayIdx];
+      const subItem =
+        msRecord?.subtitlesByIndex?.get(streamIndex) ||
+        msRecord?.prevSubtitlesByIndex?.get(streamIndex) ||
+        msRecord?.subtitles?.[streamIndex - 2];
       if (!subItem) {
         this._sendEmpty(res, 404);
         return;
@@ -2273,6 +2799,14 @@ export class JellyfinRouter {
         return;
       }
 
+      const passiveSniffCallback =
+        req.method === "GET" &&
+        this.config.enableMediaProbe !== false &&
+        !this.mediaProbeCache.get(this._buildProbeKey(msRecord))
+          ? (buf, totalSize) =>
+              this._handlePassiveMediaSniff(msRecord, buf, totalSize, { jfPublicBase })
+          : null;
+
       // Direct HTTP / Debrid stream (Real-Debrid, TorBox, AllDebrid, etc.)
       if (msRecord.kind === "http" && msRecord.directUrl) {
         if (this.config.streamMode === "direct") {
@@ -2288,20 +2822,25 @@ export class JellyfinRouter {
             `[jellyfin-play:http] ${req.method} ${msRecord.type}/${msRecord.rawId} range=${req.headers.range || "none"}`
           );
         }
-        await this.stremioClient.proxyStream(req, res, msRecord.directUrl);
+        await this.stremioClient.proxyStream(req, res, msRecord.directUrl, {
+          onInitialBytes: passiveSniffCallback,
+        });
         return;
       }
 
-      let fileIdx = msRecord.fileIdx;
-      let finalFilename = msRecord.filename;
+      let fileIdx = Number.isInteger(msRecord.resolvedFileIdx)
+        ? msRecord.resolvedFileIdx
+        : msRecord.fileIdx;
+      let finalFilename = msRecord.resolvedFilename || msRecord.filename;
 
       // TorrServer sorts `file_stats` alphabetically by path (unlike raw `.torrent` `info.files[]`
       // order reported by Torrentio), so always resolve exact 1-based TorrServer ID on Play (cached).
       if (
-        this.stremioClient.backend === "torrserver" ||
-        fileIdx === null ||
-        fileIdx === undefined ||
-        fileIdx < 0
+        !Number.isInteger(msRecord.resolvedFileIdx) &&
+        (this.stremioClient.backend === "torrserver" ||
+          fileIdx === null ||
+          fileIdx === undefined ||
+          fileIdx < 0)
       ) {
         if (
           msRecord.type === "movie" &&
@@ -2319,6 +2858,8 @@ export class JellyfinRouter {
           });
           fileIdx = resolved.fileIdx;
           finalFilename = resolved.filename || finalFilename;
+          msRecord.resolvedFileIdx = fileIdx;
+          msRecord.resolvedFilename = finalFilename;
         }
       }
 
@@ -2338,6 +2879,7 @@ export class JellyfinRouter {
 
       await this.stremioClient.proxyStream(req, res, internalUrl, {
         extraHeaders: this.stremioClient.getBackendAuthHeaders(),
+        onInitialBytes: passiveSniffCallback,
       });
       return;
     }
@@ -2356,9 +2898,35 @@ export class JellyfinRouter {
       if (itemId) {
         const positionTicks = Number(body.PositionTicks ?? body.positionTicks ?? 0);
         const msId = normalizeGuid(body.MediaSourceId || body.mediaSourceId);
+        const reportedAudioIdx = parseOptionalInt(
+          body.AudioStreamIndex ?? body.audioStreamIndex
+        );
         const dec = decodeJellyfinId(itemId);
+        const msRecord = msId ? this.mediaSourceCache.get(msId) : null;
+
+        if (
+          reportedAudioIdx !== null &&
+          reportedAudioIdx >= 0 &&
+          this.metadata.getUserConfig().RememberAudioSelections !== false
+        ) {
+          const matchedAudio = msRecord?.probedMedia?.audioTracks?.find(
+            (t) => t.index === reportedAudioIdx
+          );
+          const fallbackLang =
+            matchedAudio?.language ||
+            (msRecord?.meta?.audioLangs?.[reportedAudioIdx - 1]
+              ? normalizeLang(msRecord.meta.audioLangs[reportedAudioIdx - 1])
+              : "");
+          this.metadata.rememberAudioSelection(itemId, {
+            seriesImdbId: dec?.kind === "episode" ? dec.imdbId : "",
+            mediaSourceId: msId || "",
+            audioIndex: reportedAudioIdx,
+            language: fallbackLang,
+          });
+        }
+
         const cachedRuntime =
-          (msId && this.mediaSourceCache.get(msId)?.runtimeTicks) ||
+          msRecord?.runtimeTicks ||
           this.runtimeCache.get(itemId);
         const runtimeTicks =
           cachedRuntime || (dec?.kind === "movie" ? 115 * 600_000_000 : 48 * 600_000_000);

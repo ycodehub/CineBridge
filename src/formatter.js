@@ -12,6 +12,8 @@ const FLAG_REGEX = /[\u{1F1E6}-\u{1F1FF}]{2}/gu;
 const FLAG_TO_CODE = {
   "🇬🇧": "EN",
   "🇺🇸": "EN",
+  "🇨🇦": "EN",
+  "🇦🇺": "EN",
   "🇻🇳": "VI",
   "🇷🇺": "RU",
   "🇺🇦": "UA",
@@ -24,6 +26,8 @@ const FLAG_TO_CODE = {
   "🇩🇪": "DE",
   "🇪🇸": "ES",
   "🇲🇽": "ES",
+  "🇦🇷": "ES",
+  "🇨🇴": "ES",
   "🇮🇹": "IT",
   "🇵🇹": "PT",
   "🇧🇷": "PT",
@@ -32,7 +36,25 @@ const FLAG_TO_CODE = {
   "🇮🇳": "HI",
   "🇹🇭": "TH",
   "🇮🇩": "ID",
+  "🇳🇱": "NL",
+  "🇸🇪": "SV",
+  "🇩🇰": "DA",
+  "🇳🇴": "NO",
+  "🇫🇮": "FI",
+  "🇨🇿": "CS",
+  "🇭🇺": "HU",
+  "🇷🇴": "RO",
+  "🇬🇷": "EL",
+  "🇮🇱": "HE",
+  "🇦🇪": "AR",
+  "🇸🇦": "AR",
+  "🇲🇾": "MS",
+  "🇵🇭": "TL",
 };
+
+const VIETNAMESE_DUB_HINT_RE =
+  /(?:thuy[eêếệ]t[\s._-]*minh|l[oôồộ]ng[\s._-]*ti[eêếệ]ng|\buslt\b|\btm[\s._-]*lt\b)/i;
+const MULTI_AUDIO_HINT_RE = /\b(?:dual[\s._-]*audio|multi[\s._-]*audio|multi)\b/i;
 
 const RES_RANK = {
   "4k": 5,
@@ -92,10 +114,12 @@ function detectVideoCodec(text) {
 function detectAudio(text) {
   if (/\batmos\b/i.test(text)) return "Atmos";
   if (/\btruehd\b/i.test(text)) return "TrueHD";
+  if (/\bdts[\s:._-]*x\b/i.test(text)) return "DTS:X";
   if (/\bdts[\s._-]?(?:hd(?:[\s._-]?ma)?|lossless)\b/i.test(text)) return "DTS-HD";
   if (/\bdts\b/i.test(text)) return "DTS";
   if (/\b(ddp|dd\+|e-?ac-?3)\b/i.test(text)) return "DD+";
   if (/\b(dd5\.1|dd\s*\|\s*5\.1|ac-?3)\b/i.test(text)) return "DD 5.1";
+  if (/\bflac\b/i.test(text)) return "FLAC";
   if (/\bopus\b/i.test(text)) return "Opus";
   if (/\baac\b/i.test(text)) return "AAC";
   return "";
@@ -165,6 +189,13 @@ export function analyzeStreamMetadata({
     if (code && !audioLangs.includes(code)) audioLangs.push(code);
   }
 
+  // Detect explicit Vietnamese dubbing markers (never confuse with Vietsub!)
+  const hasVietnameseDub = VIETNAMESE_DUB_HINT_RE.test(combined);
+  if (hasVietnameseDub && !audioLangs.includes("VI")) {
+    audioLangs.push("VI");
+  }
+  const isMultiAudio = audioLangs.length >= 2 || MULTI_AUDIO_HINT_RE.test(combined);
+
   return {
     resKey,
     resLabel: RES_DISPLAY[resKey] || "HD",
@@ -182,7 +213,9 @@ export function analyzeStreamMetadata({
     sizeLabel,
     seeders,
     provider,
-    audioLangs: audioLangs.slice(0, 3),
+    audioLangs: audioLangs.slice(0, 8),
+    hasVietnameseDub,
+    isMultiAudio,
   };
 }
 
@@ -336,7 +369,7 @@ export function formatStreamDisplay({
   const line2Parts = [];
   if (m.sizeLabel) line2Parts.push(`💾 ${m.sizeLabel}`);
   if (m.seeders !== null) line2Parts.push(`👤 ${m.seeders}`);
-  if (m.audioLangs?.length > 0) line2Parts.push(m.audioLangs.join("/"));
+  if (m.audioLangs?.length > 0) line2Parts.push(m.audioLangs.slice(0, 4).join("/"));
   if (hasVietsub) line2Parts.push("VI Sub");
   if (m.provider) line2Parts.push(m.provider);
 

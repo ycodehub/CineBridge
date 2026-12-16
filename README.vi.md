@@ -20,6 +20,9 @@
   1. `stremio` *(Mặc định)*: P2P miễn phí 100% qua `stremio/server` tự host.
   2. `torrserver`: P2P miễn phí qua **TorrServer MatriX** (Go, siêu nhẹ ~25 MB RAM, có Web UI xem tốc độ/peer và chỉnh bộ đệm RAM).
   3. `debrid`: **Không cần cài torrent engine** — chạy đúng 1 container CineBridge nối với add-on đã gắn Real-Debrid / TorBox / AllDebrid.
+- **Hỗ trợ Đa luồng Âm thanh chuẩn xác (Zero-dependency MKV/WebM & MP4/MOV Prober):**
+  - Tự đọc trực tiếp header container thật qua HTTP Range siêu nhẹ (~256 KB, hỗ trợ tự seek `SeekHead`/`moov` cuối file và tự bắt header thụ động khi phát) để **Swiftfin**, **Streamyfin**, **Infuse** hiển thị đầy đủ từng luồng tiếng (codec, 5.1/7.1/Atmos/DTS-HD, ngôn ngữ, nhãn Thuyết Minh / Lồng Tiếng / Commentary).
+  - Cho phép người dùng chọn và chuyển đổi luồng âm thanh mượt mà, tự ưu tiên ngôn ngữ âm thanh cấu hình (`PREFERRED_AUDIO_LANG` hoặc trên `/configure`), và tự nhớ ngôn ngữ tiếng đã chọn sang các tập tiếp theo của phim bộ.
 - **Phụ đề sạch đa nguồn & Ghép Song ngữ cho MỌI ngôn ngữ:**
   - Tự lọc bỏ phụ đề lỗi (`Bad`), phụ đề `Forced`, ưu tiên bản chuẩn **BluRay / WEB-DL** khớp nhóm phát hành và chuẩn hóa mọi file sang UTF-8 SRT sạch (chống lỗi NULL trên iOS).
   - Ghép song ngữ thời gian thực cho **bất kỳ cặp 2 ngôn ngữ nào** (`EN+VI`, `VI+EN`, `EN+ES`, `EN+JP`, `EN+KR`...), hỗ trợ tô **màu vàng nhạt / in nghiêng** cho dòng dưới để mắt tách 2 ngôn ngữ siêu nhàn.

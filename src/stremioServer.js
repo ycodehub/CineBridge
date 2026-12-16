@@ -295,8 +295,16 @@ export class StremioServerClient {
   /**
    * Transparently proxies HTTP GET/HEAD + Range (206) streams from Stremio Server,
    * TorrServer, or Debrid HTTPS URLs (following up to 5 redirects) with instant abort cleanup.
+   *
+   * Optionally accepts `onInitialBytes(buffer, totalSize)` to passively sniff the first
+   * `sniffBytes` when the stream begins at byte 0 (zero latency / zero extra upstream requests).
    */
-  proxyStream(req, res, targetUrl, { extraHeaders = {}, maxRedirects = 5 } = {}) {
+  proxyStream(
+    req,
+    res,
+    targetUrl,
+    { extraHeaders = {}, maxRedirects = 5, onInitialBytes = null, sniffBytes = 262_144 } = {}
+  ) {
     return new Promise((resolve, reject) => {
       let currentReq = null;
       let settled = false;
@@ -385,6 +393,53 @@ export class StremioServerClient {
               res.end();
               finish();
               return;
+            }
+
+            // Passive non-blocking sniff of initial container header bytes when starting at byte 0
+            if (typeof onInitialBytes === "function") {
+              const contentRange = String(upstreamRes.headers["content-range"] || "");
+              const startsAtZero =
+                status === 200 || (status === 206 && /^bytes\s+0-/i.test(contentRange));
+              if (startsAtZero) {
+                const totalMatch = /bytes\s+\d+-\d+\/(\d+)/i.exec(contentRange);
+                const totalSize = totalMatch
+                  ? Number.parseInt(totalMatch[1], 10)
+                  : Number.parseInt(upstreamRes.headers["content-length"] || "", 10) || null;
+                const sniffChunks = [];
+                let sniffCollected = 0;
+                let sniffDone = false;
+
+                const emitSniff = () => {
+                  if (sniffDone) return;
+                  sniffDone = true;
+                  if (sniffCollected >= 12) {
+                    try {
+                      onInitialBytes(Buffer.concat(sniffChunks, sniffCollected), totalSize);
+                    } catch {
+                      // Passive sniff must never disrupt active video playback
+                    }
+                  }
+                  sniffChunks.length = 0;
+                };
+
+                upstreamRes.on("data", (chunk) => {
+                  if (sniffDone) return;
+                  const need = sniffBytes - sniffCollected;
+                  if (need <= 0) {
+                    emitSniff();
+                    return;
+                  }
+                  if (chunk.length >= need) {
+                    sniffChunks.push(Buffer.from(chunk.subarray(0, need)));
+                    sniffCollected += need;
+                    emitSniff();
+                  } else {
+                    sniffChunks.push(Buffer.from(chunk));
+                    sniffCollected += chunk.length;
+                  }
+                });
+                upstreamRes.once("end", emitSniff);
+              }
             }
 
             upstreamRes.on("error", (err) => {

@@ -266,10 +266,57 @@ export function cuesToSrt(cues) {
   return out.join("\n\n") + (out.length ? "\n" : "");
 }
 
+export const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024; // 5 MB safety cap against oversized/gzip-bomb subtitle payloads
+
+async function readBoundedResponseBuffer(res, maxBytes = MAX_SUBTITLE_BYTES) {
+  const declaredLen = Number.parseInt(res.headers.get("content-length") || "", 10);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    try {
+      await res.body?.cancel?.();
+    } catch {}
+    throw new Error(`Subtitle payload too large (${declaredLen} bytes > ${maxBytes})`);
+  }
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`Subtitle payload too large (${buf.length} bytes > ${maxBytes})`);
+    }
+    return buf;
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {}
+        throw new Error(`Subtitle payload exceeded ${maxBytes} bytes limit`);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+  return Buffer.concat(chunks, total);
+}
+
 /**
- * Downloads a subtitle URL safely (auto-decompressing raw `.gz` payloads if needed).
+ * Downloads a subtitle URL safely (auto-decompressing raw `.gz` payloads with strict size caps).
  */
-async function downloadSubtitleText(url, { timeoutMs = 4500, userAgent = "Mozilla/5.0" } = {}) {
+async function downloadSubtitleText(
+  url,
+  { timeoutMs = 4500, userAgent = "Mozilla/5.0", maxBytes = MAX_SUBTITLE_BYTES } = {}
+) {
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(url, {
@@ -282,10 +329,10 @@ async function downloadSubtitleText(url, { timeoutMs = 4500, userAgent = "Mozill
     });
 
     if (res.ok) {
-      const buf = Buffer.from(await res.arrayBuffer());
-      // Handle raw gzipped `.srt.gz` if upstream forgot Content-Encoding header
+      const buf = await readBoundedResponseBuffer(res, maxBytes);
+      // Handle raw gzipped `.srt.gz` if upstream forgot Content-Encoding header (capped against gzip bombs)
       if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
-        return zlib.gunzipSync(buf).toString("utf8");
+        return zlib.gunzipSync(buf, { maxOutputLength: maxBytes }).toString("utf8");
       }
       return buf.toString("utf8");
     }

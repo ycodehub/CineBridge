@@ -10,7 +10,8 @@ import {
   encodeImdbItemId,
   encodePersonId,
 } from "./ids.js";
-import { normalizeLang } from "../utils.js";
+import { getLanguageDisplayName, normalizeLang } from "../utils.js";
+import { channelLayoutFromCount } from "../mediaProbe.js";
 
 export const TICKS_PER_MINUTE = 600_000_000;
 export const SERVER_VERSION = "10.10.3";
@@ -654,8 +655,99 @@ function mapAudioCodec(label) {
   if (lower.includes("dts")) return "dts";
   if (lower.includes("dd+") || lower.includes("atmos")) return "eac3";
   if (lower.includes("dd")) return "ac3";
+  if (lower.includes("flac")) return "flac";
   if (lower.includes("opus")) return "opus";
   return "aac";
+}
+
+function formatAudioCodecLabel(codec, profile = "", fallbackLabel = "") {
+  const c = String(codec || "").toLowerCase();
+  const p = String(profile || "");
+  if (c === "truehd") return /atmos/i.test(p) ? "TrueHD Atmos" : "TrueHD";
+  if (c === "eac3") return /atmos/i.test(p) ? "DD+ Atmos" : "DD+";
+  if (c === "ac3") return "DD";
+  if (c === "dts") return p || "DTS";
+  if (c === "aac") return "AAC";
+  if (c === "opus") return "Opus";
+  if (c === "flac") return "FLAC";
+  if (c === "alac") return "ALAC";
+  if (c === "mp3") return "MP3";
+  if (c === "mp2") return "MP2";
+  if (c === "vorbis") return "Vorbis";
+  if (c === "pcm") return "PCM";
+  return fallbackLabel || (c ? c.toUpperCase() : "AAC");
+}
+
+function formatChannelLayoutDisplay(layout, channels) {
+  const l = String(layout || channelLayoutFromCount(channels || 2)).toLowerCase();
+  if (l === "stereo") return "Stereo";
+  if (l === "mono") return "Mono";
+  return l;
+}
+
+function buildAudioDisplayTitle({
+  title = "",
+  language = "und",
+  codec = "aac",
+  profile = "",
+  codecFallbackLabel = "",
+  channels = 2,
+  channelLayout = "",
+  isCommentary = false,
+}) {
+  const parts = [];
+  const cleanTitle = String(title || "").trim();
+  const langName = getLanguageDisplayName(language);
+  const codecLabel = formatAudioCodecLabel(codec, profile, codecFallbackLabel);
+  const layoutLabel = formatChannelLayoutDisplay(channelLayout, channels);
+  const lowerTitle = cleanTitle.toLowerCase();
+
+  if (cleanTitle) {
+    parts.push(cleanTitle);
+    // Append language name only if not already obvious in the track title
+    if (
+      language &&
+      language !== "und" &&
+      !lowerTitle.includes(langName.toLowerCase()) &&
+      !(language === "vie" && /(?:tiếng việt|thuyết minh|lồng tiếng|viet)/i.test(cleanTitle))
+    ) {
+      parts.push(langName);
+    }
+  } else {
+    parts.push(langName);
+  }
+
+  if (codecLabel && !lowerTitle.includes(codecLabel.toLowerCase())) {
+    parts.push(codecLabel);
+  }
+  if (layoutLabel && !lowerTitle.includes(layoutLabel.toLowerCase())) {
+    parts.push(layoutLabel);
+  }
+  if (isCommentary && !/commentary/i.test(cleanTitle)) {
+    parts.push("Commentary");
+  }
+
+  return parts.filter(Boolean).join(" - ");
+}
+
+function buildVideoDisplayTitle({ width, height, videoRangeType, codec, fallbackResLabel, fallbackHdrTags }) {
+  const resLabel =
+    height >= 2000 || width >= 3600
+      ? "4K"
+      : height >= 1000 || width >= 1800
+        ? "1080p"
+        : height >= 680 || width >= 1200
+          ? "720p"
+          : height >= 440
+            ? "480p"
+            : fallbackResLabel || "1080p";
+  const hdrPart =
+    videoRangeType && videoRangeType !== "SDR"
+      ? videoRangeType === "DOVI"
+        ? "DV"
+        : videoRangeType
+      : (fallbackHdrTags || []).join(" ");
+  return [resLabel, hdrPart, String(codec || "h264").toUpperCase()].filter(Boolean).join(" ");
 }
 
 const SUB_ISO_SHORT = {
@@ -682,8 +774,9 @@ const SUB_ISO_SHORT = {
 };
 
 /**
- * Builds a Jellyfin `MediaSourceInfo` with full External `MediaStreams` (including clean
- * monolingual & bilingual SRT subtitles) ready for Swiftfin / Streamyfin / Infuse direct play.
+ * Builds a Jellyfin `MediaSourceInfo` with real probed multi-audio / video `MediaStreams`
+ * (or multi-language metadata fallback before probing) plus External monolingual & bilingual
+ * SRT subtitles ready for Swiftfin / Streamyfin / Infuse direct play.
  */
 export function buildMediaSourceDto({
   itemId,
@@ -695,27 +788,68 @@ export function buildMediaSourceDto({
   apiKey,
   jfPublicBase,
   subtitles = [],
+  probedMedia = null,
   defaultSubtitleIndex = -1,
-  defaultAudioIndex = 1,
+  defaultAudioIndex = null,
 }) {
   const extMatch = /\.([a-z0-9]{2,4})$/i.exec(filename || "");
-  const container = (extMatch ? extMatch[1] : "mkv").toLowerCase();
+  const container = (probedMedia?.container || (extMatch ? extMatch[1] : "mkv")).toLowerCase();
   const dims = guessDimensions(meta?.resKey);
   const vCodec = mapVideoCodec(meta?.videoCodec);
   const aCodec = mapAudioCodec(meta?.audio);
-  const audioLangIso = normalizeLang(meta?.audioLangs?.[0] || "eng");
 
   const relativeStreamUrl = `/Videos/${itemId}/stream.${container}?MediaSourceId=${msid}&Static=true&api_key=${encodeURIComponent(apiKey)}`;
   const fullStreamUrl = `${jfPublicBase}${relativeStreamUrl}`;
 
-  const mediaStreams = [
-    {
+  const mediaStreams = [];
+
+  // 1. Video stream(s): prefer real probed container tracks, fall back to filename metadata
+  if (probedMedia?.videoTracks?.length > 0) {
+    for (const vt of probedMedia.videoTracks) {
+      const width = vt.width > 0 ? vt.width : dims.width;
+      const height = vt.height > 0 ? vt.height : dims.height;
+      const metaRangeType = meta?.hdrTags?.includes("DV")
+        ? "DOVI"
+        : meta?.hdrTags?.length
+          ? "HDR10"
+          : "SDR";
+      const videoRangeType =
+        vt.videoRangeType && vt.videoRangeType !== "SDR" ? vt.videoRangeType : metaRangeType;
+      const videoRange = videoRangeType === "SDR" ? "SDR" : "HDR";
+
+      const videoDto = {
+        Codec: vt.codec || vCodec,
+        Type: "Video",
+        Index: vt.index,
+        IsDefault: Boolean(vt.isDefault),
+        IsForced: Boolean(vt.isForced),
+        IsExternal: false,
+        SupportsExternalStream: false,
+        Width: width,
+        Height: height,
+        DisplayTitle: buildVideoDisplayTitle({
+          width,
+          height,
+          videoRangeType,
+          codec: vt.codec || vCodec,
+          fallbackResLabel: meta?.resLabel,
+          fallbackHdrTags: meta?.hdrTags,
+        }),
+        VideoRange: videoRange,
+        VideoRangeType: videoRangeType,
+      };
+      if (vt.title) videoDto.Title = vt.title;
+      mediaStreams.push(videoDto);
+    }
+  } else {
+    mediaStreams.push({
       Codec: vCodec,
       Type: "Video",
       Index: 0,
       IsDefault: true,
       IsForced: false,
       IsExternal: false,
+      SupportsExternalStream: false,
       Width: dims.width,
       Height: dims.height,
       DisplayTitle: [meta?.resLabel || "1080p", (meta?.hdrTags || []).join(" "), vCodec.toUpperCase()]
@@ -727,24 +861,111 @@ export function buildMediaSourceDto({
         : meta?.hdrTags?.length
           ? "HDR10"
           : "SDR",
-    },
-    {
-      Codec: aCodec,
-      Language: audioLangIso === "und" ? "eng" : audioLangIso,
-      Type: "Audio",
-      Index: 1,
-      IsDefault: true,
-      IsForced: false,
-      IsExternal: false,
-      Channels: meta?.audio && /atmos|truehd|dts|5\.1|dd/i.test(meta.audio) ? 6 : 2,
-      DisplayTitle: [meta?.audio || "AAC", meta?.audioLangs?.join("/") || "EN"]
-        .filter(Boolean)
-        .join(" · "),
-    },
-  ];
+    });
+  }
+
+  // 2. Audio stream(s): real container tracks when probed, else multi-language metadata fallback
+  let containerDefaultAudioIndex = 1;
+  if (probedMedia?.audioTracks?.length > 0) {
+    const defTrack =
+      probedMedia.audioTracks.find((t) => t.isDefault) || probedMedia.audioTracks[0];
+    containerDefaultAudioIndex = defTrack.index;
+
+    for (const at of probedMedia.audioTracks) {
+      const channels = at.channels > 0 ? at.channels : 2;
+      const channelLayout = at.channelLayout || channelLayoutFromCount(channels);
+      const audioDto = {
+        Codec: at.codec || aCodec,
+        Language: at.language || "und",
+        DisplayTitle: buildAudioDisplayTitle({
+          title: at.title,
+          language: at.language || "und",
+          codec: at.codec || aCodec,
+          profile: at.profile,
+          channels,
+          channelLayout,
+          isCommentary: at.isCommentary,
+        }),
+        Type: "Audio",
+        Index: at.index,
+        IsDefault: Boolean(at.isDefault),
+        IsForced: Boolean(at.isForced),
+        IsHearingImpaired: Boolean(at.isHearingImpaired),
+        IsExternal: false,
+        SupportsExternalStream: false,
+        Channels: channels,
+        ChannelLayout: channelLayout,
+        SampleRate: at.sampleRate > 0 ? at.sampleRate : 48000,
+      };
+      if (at.title) audioDto.Title = at.title;
+      if (at.profile) audioDto.Profile = at.profile;
+      if (at.bitDepth > 0) audioDto.BitDepth = at.bitDepth;
+      mediaStreams.push(audioDto);
+    }
+  } else {
+    const normalizedLangs = [
+      ...new Set(
+        (Array.isArray(meta?.audioLangs) ? meta.audioLangs : [])
+          .map((l) => normalizeLang(l))
+          .filter((l) => l && l !== "und")
+      ),
+    ];
+    const effectiveLangs = normalizedLangs.length > 0 ? normalizedLangs : ["eng"];
+    const guessedChannels =
+      meta?.audio && /atmos|truehd|dts|5\.1|dd/i.test(meta.audio) ? 6 : 2;
+    const guessedLayout = channelLayoutFromCount(guessedChannels);
+    const guessedProfile =
+      meta?.audio && /atmos/i.test(meta.audio)
+        ? aCodec === "truehd"
+          ? "Dolby TrueHD + Dolby Atmos"
+          : "Dolby Digital Plus + Dolby Atmos"
+        : meta?.audio && /dts[\s:._-]*(?:hd|x)/i.test(meta.audio)
+          ? meta.audio
+          : "";
+
+    containerDefaultAudioIndex = 1;
+    effectiveLangs.forEach((langIso, idx) => {
+      const streamIndex = idx + 1;
+      const audioDto = {
+        Codec: aCodec,
+        Language: langIso,
+        DisplayTitle: buildAudioDisplayTitle({
+          language: langIso,
+          codec: aCodec,
+          profile: guessedProfile,
+          codecFallbackLabel: meta?.audio || "AAC",
+          channels: guessedChannels,
+          channelLayout: guessedLayout,
+        }),
+        Type: "Audio",
+        Index: streamIndex,
+        IsDefault: idx === 0,
+        IsForced: false,
+        IsHearingImpaired: false,
+        IsExternal: false,
+        SupportsExternalStream: false,
+        Channels: guessedChannels,
+        ChannelLayout: guessedLayout,
+        SampleRate: 48000,
+      };
+      if (guessedProfile) audioDto.Profile = guessedProfile;
+      mediaStreams.push(audioDto);
+    });
+  }
+
+  // 3. External Subtitles: always indexed AFTER all real container tracks (zero index collisions!)
+  const maxStreamIndex = mediaStreams.reduce(
+    (max, s) => (Number.isInteger(s.Index) && s.Index > max ? s.Index : max),
+    0
+  );
+  const externalSubStartIndex = Math.max(
+    probedMedia?.containerTrackCount || 0,
+    maxStreamIndex + 1,
+    2
+  );
 
   subtitles.forEach((sub, idx) => {
-    const streamIndex = idx + 2;
+    const streamIndex = externalSubStartIndex + idx;
     // Preserve standard ISO code in `Language` for client auto-selection,
     // while showing clean text order + source in `Title` & `DisplayTitle`!
     const isoLang =
@@ -780,12 +1001,21 @@ export function buildMediaSourceDto({
     });
   });
 
-  const runtimeSec = runtimeTicks ? Math.max(60, Math.round(runtimeTicks / 10_000_000)) : 5400;
+  const effectiveRuntimeTicks =
+    probedMedia?.runtimeTicks > 0 ? probedMedia.runtimeTicks : runtimeTicks;
+  const runtimeSec = effectiveRuntimeTicks
+    ? Math.max(60, Math.round(effectiveRuntimeTicks / 10_000_000))
+    : 5400;
   const estimatedBitrate = meta?.sizeBytes
     ? Math.max(1_000_000, Math.min(120_000_000, Math.round((meta.sizeBytes * 8) / runtimeSec)))
     : meta?.resKey === "4k"
       ? 20_000_000
       : 8_000_000;
+
+  const effectiveDefaultAudioIndex =
+    defaultAudioIndex !== null && defaultAudioIndex !== undefined
+      ? defaultAudioIndex
+      : containerDefaultAudioIndex;
 
   return {
     Protocol: "Http",
@@ -799,7 +1029,7 @@ export function buildMediaSourceDto({
     Name: displayName,
     IsRemote: true,
     ETag: msid,
-    RunTimeTicks: runtimeTicks,
+    RunTimeTicks: effectiveRuntimeTicks,
     ReadAtNativeFramerate: false,
     IgnoreDts: false,
     IgnoreIndex: false,
@@ -817,7 +1047,7 @@ export function buildMediaSourceDto({
     MediaAttachments: [],
     Formats: [],
     RequiredHttpHeaders: {},
-    DefaultAudioStreamIndex: defaultAudioIndex,
+    DefaultAudioStreamIndex: effectiveDefaultAudioIndex,
     DefaultSubtitleStreamIndex: defaultSubtitleIndex,
     HasSegments: false,
   };

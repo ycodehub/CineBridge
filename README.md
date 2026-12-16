@@ -31,6 +31,7 @@ Running a full media stack (Jellyfin + Radarr + Sonarr + Prowlarr + Rclone) just
   - `stremio` — Free P2P via self-hosted `stremio/server` (EngineFS)
   - `torrserver` — Free P2P via self-hosted `TorrServer MatriX` (Go, ~25 MB RAM)
   - `debrid` — **Zero torrent engine!** Single-container mode for Real-Debrid / TorBox / AllDebrid / Premiumize addons
+- **Zero-Dependency Multi-Audio Container Probing (MKV/WebM & MP4/MOV)**: Inspects real container headers via tiny HTTP Range requests (with SeekHead/tail `moov` seek & passive stream sniffing) so **Swiftfin**, **Streamyfin**, and **Infuse** display every real audio track (codec, 5.1/7.1/Atmos/DTS-HD, language, dub/commentary titles), support instant track switching, honor `PREFERRED_AUDIO_LANG` / Jellyfin `AudioLanguagePreference`, and remember chosen audio language across TV episodes.
 - **Real-Time Global Bilingual Subtitles**: Pair **any two ISO 639-2 languages** (`EN+VI`, `EN+ES`, `EN+FR`, `EN+JP`, `EN+KR`, `ZH+EN`, ...) with Smart-Snap alignment, optional soft-gold / italic styling, Forced/Bad/CAM filtering, release-group matching, and Clean SRT Proxy (auto-converts WebVTT/gzip and falls back cleanly on broken files).
 - **Rich Cinema Experience**:
   - Auto-discovers dynamic shelves, search & localized metadata from **any** Stremio catalog addon (Cinemeta, TMDB Addon, TMDB Discover+)
@@ -202,6 +203,9 @@ https://cinebridge.yourdomain.com/<SECRET_TOKEN>/manifest.json
 | `STREMIO_INTERNAL_URL` | `http://stremio-server:11470` | Internal URL for `stremio/server` |
 | `TORRSERVER_URL` | `http://torrserver:8090` | Internal URL for TorrServer MatriX |
 | `TORRENT_ADDONS` | *(empty)* | Extra / Debrid-configured Stremio stream addon manifest URLs (comma-separated) |
+| `PREFERRED_AUDIO_LANG` | *(default)* | Preferred ISO 639-2 audio track for multi-audio files (e.g. `vie`, `eng`, `jpn`, `kor`; empty = container default) |
+| `ENABLE_MEDIA_PROBE` | `true` | Probe real MKV/WebM & MP4/MOV headers via HTTP Range to expose all audio tracks |
+| `MEDIA_PROBE_TIMEOUT_MS` | `3500` | Max timeout (ms) for container header probing before falling back to filename metadata |
 | `PREFERRED_SUB_LANGS` | `eng` | ISO 639-2 codes (e.g. `eng`, `vie,eng`, `spa,eng`, `jpn,eng`, `fra,eng`) |
 | `BILINGUAL_MODE` | `l2-l1` | `l2-l1` \| `l1-l2` \| `both` \| `off` (pairs first two languages in `PREFERRED_SUB_LANGS`) |
 | `BILINGUAL_AUTO` | `none` | Auto-select subtitle on Play: `none` \| `<iso3>` \| `bi-l1` \| `bi-l2` |

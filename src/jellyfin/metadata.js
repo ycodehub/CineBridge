@@ -280,6 +280,7 @@ export class JellyfinMetadataStore {
     this.knownGenres = new Map(); // genreId -> displayName (from seen catalog/meta items)
     this.manifestGenres = new Map(); // genreId -> displayName (pre-loaded from manifest extra.options)
     this.knownPersons = new Map(); // personId -> { id, name, role, photo }
+    this.audioSelections = new Map(); // itemId or `series:<imdbId>` -> { mediaSourceId, audioIndex, language, updatedAt }
 
     this.stateFile = config.jellyfinDataDir
       ? path.join(config.jellyfinDataDir, "watch-state.json")
@@ -352,6 +353,11 @@ export class JellyfinMetadataStore {
             if (v && typeof v === "object") this.displayPrefs.set(k, v);
           }
         }
+        if (parsed?.audioSelections && typeof parsed.audioSelections === "object") {
+          for (const [k, v] of Object.entries(parsed.audioSelections)) {
+            if (v && typeof v === "object") this.audioSelections.set(k, v);
+          }
+        }
       }
     } catch (err) {
       this.logger.warn?.(`[jellyfin] could not load user settings: ${err.message}`);
@@ -384,6 +390,7 @@ export class JellyfinMetadataStore {
         const payload = {
           userConfig: this.userConfig,
           displayPrefs: Object.fromEntries(this.displayPrefs.entries()),
+          audioSelections: Object.fromEntries(this.audioSelections.entries()),
         };
         fs.writeFileSync(this.settingsFile, JSON.stringify(payload, null, 2), "utf8");
       } catch (err) {
@@ -451,6 +458,46 @@ export class JellyfinMetadataStore {
     this.displayPrefs.set(key, next);
     this._scheduleSettingsSave();
     return next;
+  }
+
+  rememberAudioSelection(
+    itemId,
+    { seriesImdbId = "", mediaSourceId = "", audioIndex = null, language = "" } = {}
+  ) {
+    if (!itemId) return;
+    const nowIso = new Date().toISOString();
+    const put = (key, value) => {
+      if (this.audioSelections.has(key)) this.audioSelections.delete(key);
+      else if (this.audioSelections.size >= 500) {
+        const oldest = this.audioSelections.keys().next().value;
+        if (oldest !== undefined) this.audioSelections.delete(oldest);
+      }
+      this.audioSelections.set(key, value);
+    };
+
+    const cleanLang = language && language !== "und" ? String(language).toLowerCase() : "";
+    put(itemId, {
+      mediaSourceId: mediaSourceId || "",
+      audioIndex: Number.isInteger(audioIndex) ? audioIndex : null,
+      language: cleanLang,
+      updatedAt: nowIso,
+    });
+
+    // Also persist series-level audio language preference so next episodes inherit user choice
+    if (seriesImdbId && cleanLang) {
+      put(`series:${seriesImdbId}`, {
+        language: cleanLang,
+        updatedAt: nowIso,
+      });
+    }
+    this._scheduleSettingsSave();
+  }
+
+  getRememberedAudioSelection(itemId, seriesImdbId = "") {
+    return {
+      item: itemId ? this.audioSelections.get(itemId) || null : null,
+      series: seriesImdbId ? this.audioSelections.get(`series:${seriesImdbId}`) || null : null,
+    };
   }
 
   rememberGenres(genres) {

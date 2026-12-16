@@ -4,6 +4,7 @@
  */
 
 import fs from "node:fs";
+import { normalizeLang } from "./utils.js";
 
 export const APP_NAME = "CineBridge";
 export const APP_VERSION = "1.1.0";
@@ -179,6 +180,15 @@ export function loadConfig(env = process.env) {
     const preferredSubLangs = parseList(process.env.PREFERRED_SUB_LANGS, ["eng"]).map((l) =>
       l.toLowerCase()
     );
+    const rawPreferredAudio = (process.env.PREFERRED_AUDIO_LANG || "").trim().toLowerCase();
+    const preferredAudioLang =
+      rawPreferredAudio &&
+      !["default", "auto", "none", "off", "und"].includes(rawPreferredAudio)
+        ? (() => {
+            const norm = normalizeLang(rawPreferredAudio);
+            return norm && norm !== "und" ? norm : "";
+          })()
+        : "";
 
     const hasExplicitSubtitleAddons =
       process.env.SUBTITLE_ADDONS !== undefined && process.env.SUBTITLE_ADDONS.trim() !== "";
@@ -265,6 +275,7 @@ export function loadConfig(env = process.env) {
       subtitleAddons,
       useDynamicSubSense: !hasExplicitSubtitleAddons,
       preferredSubLangs,
+      preferredAudioLang,
       subLabelMode: ["hybrid", "iso", "labeled"].includes(subLabelMode)
         ? subLabelMode
         : "hybrid",
@@ -313,6 +324,8 @@ export function loadConfig(env = process.env) {
       ),
       jellyfinMaxViews: parseIntEnv("JELLYFIN_MAX_VIEWS", 15, 2, 25),
       jellyfinDataDir: dataDirRaw,
+      enableMediaProbe: parseBoolEnv("ENABLE_MEDIA_PROBE", true),
+      mediaProbeTimeoutMs: parseIntEnv("MEDIA_PROBE_TIMEOUT_MS", 3500, 500, 15000),
       enableSkipIntro: parseBoolEnv("ENABLE_SKIP_INTRO", true),
       skipIntroBaseUrl: (process.env.SKIP_INTRO_BASE_URL || "https://api.theintrodb.org")
         .trim()
