@@ -19,11 +19,16 @@ import {
   encodeGenreId,
   encodeImdbItemId,
   extractJellyfinToken,
+  hashUserPassword,
   isGenreId,
   isPersonId,
+  issueProfileAccessToken,
   mediaSourceIdFor,
   normalizeGuid,
+  sanitizeProfileUsername,
   verifyAccessToken,
+  verifyProfileAccessToken,
+  verifyUserPasswordHash,
 } from "./ids.js";
 import { JellyfinMetadataStore } from "./metadata.js";
 import {
@@ -161,6 +166,11 @@ function extractClientIp(req) {
   return (remoteIp || "unknown").slice(0, 64);
 }
 
+function stampUrlApiKey(urlStr, encodedApiKey) {
+  if (!urlStr || typeof urlStr !== "string" || !encodedApiKey) return urlStr;
+  return urlStr.replace(/([?&]api_key=)[^&]*/i, (_, prefix) => `${prefix}${encodedApiKey}`);
+}
+
 function raceWithTimeout(promise, timeoutMs) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(null), Math.max(100, timeoutMs));
@@ -184,12 +194,13 @@ export class JellyfinRouter {
     this.upstream = upstream;
     this.logger = logger;
 
-    this.username = config.jellyfinUsername || "admin";
+    this.username = sanitizeProfileUsername(config.jellyfinUsername || "admin") || "admin";
     this.password = config.jellyfinPassword || config.secretToken;
     this.isAdmin = Boolean(config.jellyfinIsAdmin);
     this.serverId = deriveServerId(config.addonId, config.secretToken);
     this.userId = deriveUserId(this.username, config.secretToken);
     this.accessToken = deriveAccessToken(this.username, this.password);
+    this.tokenSigningKey = `${this.password}|${config.secretToken}`;
 
     this.metadata = new JellyfinMetadataStore(config, logger);
     // Maps msid -> resolved torrent & subtitle entries (TTL 6h)
@@ -278,9 +289,10 @@ export class JellyfinRouter {
     cfgKey,
     jfPublicBase,
     addonPublicBase,
+    userId = null,
   }) {
     try {
-      const next = await this.metadata.findNextUnwatchedEpisode(imdbId, season, episode);
+      const next = await this.metadata.findNextUnwatchedEpisode(imdbId, season, episode, userId);
       if (!next || !next.episodeId) return;
       const nextDec = decodeJellyfinId(next.episodeId);
       if (!nextDec || nextDec.kind !== "episode") return;
@@ -304,29 +316,50 @@ export class JellyfinRouter {
     }
   }
 
-  async _buildCurrentUserDto() {
+  _issueTokenForProfile(profile) {
+    if (!profile) return this.accessToken;
+    if (profile.isPrimary && (Number(profile.tokenVersion) || 0) === 0) {
+      return this.accessToken;
+    }
+    return issueProfileAccessToken(profile.id, profile.tokenVersion || 0, this.tokenSigningKey);
+  }
+
+  _verifyPasswordForProfile(profile, candidatePassword) {
+    if (typeof candidatePassword !== "string" || !candidatePassword) return false;
+    if (profile?.passwordHash) {
+      return verifyUserPasswordHash(candidatePassword, profile.passwordHash);
+    }
+    return verifySecretToken(candidatePassword, this.password);
+  }
+
+  async _buildUserDtoForProfile(profile) {
+    const target = profile || this.metadata.getProfileById(this.userId);
     const views = await this.metadata.getLibraryViews();
     const defaultOrderedViews = views.map((v) => v.id);
-    const userConfig = this.metadata.getUserConfig(defaultOrderedViews);
+    const userConfig = this.metadata.getUserConfig(defaultOrderedViews, target.id);
     return buildUserDto({
-      userId: this.userId,
-      username: this.username,
+      userId: target.id,
+      username: target.username,
       serverId: this.serverId,
-      isAdmin: this.isAdmin,
+      isAdmin: Boolean(target.isAdmin),
       userConfig,
       orderedViews: defaultOrderedViews,
+      lastLoginDate: target.lastLoginAt || target.createdAt,
     });
   }
 
-  _buildSessionDto() {
+  _buildSessionDto(profile = null) {
+    const target = profile || this.metadata.getProfileById(this.userId);
+    const uid = target?.id || this.userId;
+    const uname = target?.username || this.username;
     return {
-      Id: this.userId,
-      UserId: this.userId,
-      UserName: this.username,
+      Id: uid,
+      UserId: uid,
+      UserName: uname,
       Client: "Swiftfin",
       ApplicationVersion: "1.0.0",
       DeviceName: "iOS",
-      DeviceId: this.userId,
+      DeviceId: uid,
       ServerId: this.serverId,
       IsActive: true,
       LastActivityDate: new Date().toISOString(),
@@ -341,26 +374,62 @@ export class JellyfinRouter {
     };
   }
 
+  listProfiles() {
+    return this.metadata.listProfileSummaries();
+  }
+
+  createProfileByAdmin(rawUsername) {
+    const cleanName = sanitizeProfileUsername(rawUsername);
+    if (!cleanName) {
+      return { ok: false, error: "Invalid username (use 1-32 characters without / \\ ? # @ % :)" };
+    }
+    const existing = this.metadata.getProfileByUsername(cleanName);
+    if (existing) {
+      return { ok: false, error: `Profile "${existing.username}" already exists.` };
+    }
+    const maxProfiles = Math.max(1, Number(this.config.jellyfinMaxProfiles) || 25);
+    if (this.metadata.listProfiles().length >= maxProfiles) {
+      return { ok: false, error: `Maximum profile limit reached (${maxProfiles}).` };
+    }
+    const created = this.metadata.createProfile(cleanName);
+    return { ok: true, profile: created };
+  }
+
+  resetProfilePasswordByAdmin(targetUserId) {
+    const profile = this.metadata.getProfileById(targetUserId);
+    if (!profile) return { ok: false, error: "Profile not found" };
+    this.metadata.setProfilePasswordHash(profile.id, "", { bumpTokenVersion: true });
+    return { ok: true };
+  }
+
+  deleteProfileByAdmin(targetUserId) {
+    const profile = this.metadata.getProfileById(targetUserId);
+    if (!profile) return { ok: false, error: "Profile not found" };
+    if (profile.isPrimary) {
+      return { ok: false, error: "Cannot delete the primary server profile." };
+    }
+    this.metadata.deleteProfile(profile.id);
+    return { ok: true };
+  }
+
   /**
    * Computes `DefaultSubtitleStreamIndex` / `DefaultAudioStreamIndex` on cloned MediaSources
-   * without mutating cached DTOs, honoring:
-   * - Audio:
-   *   1. Explicit `AudioStreamIndex` from `GET|POST /PlaybackInfo`
-   *   2. Remembered item / series audio selection (when `RememberAudioSelections` is true)
-   *   3. Saved `User.Configuration.AudioLanguagePreference` (when `PlayDefaultAudioTrack === false`)
-   *   4. CineBridge configured `preferredAudioLang` (`PREFERRED_AUDIO_LANG` / `cfg:audioLang=...`)
-   *   5. Container default audio track (`IsDefault === true`) or tie-breaker `AudioLanguagePreference`
-   * - Subtitles:
-   *   1. Explicit `SubtitleStreamIndex` from `POST /PlaybackInfo`
-   *   2. Saved `User.Configuration` (`SubtitleMode`, `SubtitleLanguagePreference`)
-   *   3. URL config `bilingualAuto` (`en` | `vi` | `bi-l1` | `bi-l2` | ISO 639-2)
+   * without mutating cached DTOs, honoring per-user preferences and stamping the requesting
+   * user's own `api_key` so tokens are never leaked across profiles.
    */
   _applyStreamPreferences(
     mediaSources,
-    { requestedSubIndex = null, requestedAudioIndex = null, prefs = null, rememberedAudio = null } = {}
+    {
+      requestedSubIndex = null,
+      requestedAudioIndex = null,
+      prefs = null,
+      rememberedAudio = null,
+      userId = null,
+      userApiKey = "",
+    } = {}
   ) {
     if (!Array.isArray(mediaSources) || mediaSources.length === 0) return [];
-    const userCfg = this.metadata.getUserConfig();
+    const userCfg = this.metadata.getUserConfig(undefined, userId);
     const subMode = String(userCfg.SubtitleMode || "Default").toLowerCase();
     const prefSubLang = userCfg.SubtitleLanguagePreference
       ? normalizeLang(userCfg.SubtitleLanguagePreference)
@@ -377,6 +446,7 @@ export class JellyfinRouter {
       rawCfgAudioLang && rawCfgAudioLang !== "default" && rawCfgAudioLang !== "auto"
         ? normalizeLang(rawCfgAudioLang)
         : "";
+    const encodedUserKey = encodeURIComponent(userApiKey || this.accessToken);
 
     return mediaSources.map((ms) => {
       const streams = Array.isArray(ms.MediaStreams) ? ms.MediaStreams : [];
@@ -480,20 +550,30 @@ export class JellyfinRouter {
 
       return {
         ...ms,
+        Path: stampUrlApiKey(ms.Path, encodedUserKey),
+        DirectStreamUrl: stampUrlApiKey(ms.DirectStreamUrl, encodedUserKey),
         DefaultAudioStreamIndex: chosenAudioIdx,
         DefaultSubtitleStreamIndex: chosenSubIdx,
-        MediaStreams: streams.map((s) =>
-          s.Type === "Subtitle"
-            ? { ...s, IsDefault: s.Index === chosenSubIdx }
-            : s.Type === "Audio"
-              ? { ...s, IsDefault: s.Index === chosenAudioIdx }
-              : s
-        ),
+        MediaStreams: streams.map((s) => {
+          if (s.Type === "Subtitle") {
+            return {
+              ...s,
+              IsDefault: s.Index === chosenSubIdx,
+              DeliveryUrl: s.DeliveryUrl
+                ? stampUrlApiKey(s.DeliveryUrl, encodedUserKey)
+                : s.DeliveryUrl,
+            };
+          }
+          if (s.Type === "Audio") {
+            return { ...s, IsDefault: s.Index === chosenAudioIdx };
+          }
+          return s;
+        }),
       };
     });
   }
 
-  async _buildItemsByIds(rawIds, limit = 50) {
+  async _buildItemsByIds(rawIds, limit = 50, userId = null) {
     const items = [];
     for (const rawId of rawIds.slice(0, limit)) {
       const id = normalizeGuid(rawId);
@@ -540,6 +620,7 @@ export class JellyfinRouter {
             type: dec.kind,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId,
           });
           if (dto) items.push(dto);
         }
@@ -553,6 +634,7 @@ export class JellyfinRouter {
             episodeCount: epCount,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId,
           });
           if (dto) items.push(dto);
         }
@@ -569,6 +651,7 @@ export class JellyfinRouter {
             video,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId,
           });
           if (dto) items.push(dto);
         }
@@ -697,14 +780,55 @@ export class JellyfinRouter {
     else res.end(body);
   }
 
-  _isAuthorized(req, searchParams) {
+  _authenticateRequest(req, searchParams) {
     const provided = extractJellyfinToken(req, searchParams);
-    if (!provided) return false;
-    // Accept either the derived Jellyfin AccessToken or the raw password/SECRET_TOKEN
-    return (
-      verifyAccessToken(provided, this.accessToken) ||
+    if (!provided) return null;
+
+    // 1. Signed per-user profile token (`cb1_<userId32>_<tokenVersion>_<hmac32>`)
+    const parsed = verifyProfileAccessToken(provided, this.tokenSigningKey);
+    if (parsed) {
+      const profile = this.metadata.getProfileById(parsed.userId);
+      if (profile && (Number(profile.tokenVersion) || 0) === parsed.tokenVersion) {
+        return profile;
+      }
+      return null;
+    }
+
+    // 2. Legacy primary user token (backward-compatible for existing admin sessions)
+    const primary = this.metadata.getProfileById(this.userId);
+    if (
+      primary &&
+      (Number(primary.tokenVersion) || 0) === 0 &&
+      verifyAccessToken(provided, this.accessToken)
+    ) {
+      return primary;
+    }
+
+    // 3. Raw server password (backward-compatible for direct API calls when primary has no custom pw)
+    if (
+      primary &&
+      (Number(primary.tokenVersion) || 0) === 0 &&
+      !primary.passwordHash &&
       verifySecretToken(provided, this.password)
-    );
+    ) {
+      return primary;
+    }
+
+    return null;
+  }
+
+  _resolveTargetProfile(rawUserSegment, authUser, { requireSelfOrAdmin = true } = {}) {
+    if (!rawUserSegment || rawUserSegment.toLowerCase() === "me") {
+      return authUser;
+    }
+    const targetId = normalizeGuid(rawUserSegment);
+    if (!targetId || targetId === authUser.id) {
+      return authUser;
+    }
+    if (requireSelfOrAdmin && !authUser.isAdmin) {
+      return null;
+    }
+    return this.metadata.getProfileById(targetId) || null;
   }
 
   _buildProbeKey(msRecord) {
@@ -728,7 +852,7 @@ export class JellyfinRouter {
       meta: msRecord.meta,
       filename: msRecord.resolvedFilename || msRecord.filename,
       runtimeTicks: msRecord.runtimeTicks,
-      apiKey: this.accessToken,
+      apiKey: "__CB_USER_TOKEN__",
       jfPublicBase,
       subtitles: msRecord.subtitles || [],
       probedMedia,
@@ -1156,8 +1280,12 @@ export class JellyfinRouter {
     }
 
     if (lowerPath === "/branding/configuration") {
+      const disclaimer =
+        this.config.jellyfinAllowAutoProfiles !== false
+          ? "Sign in with any profile name (new profiles are created automatically) and your CineBridge password."
+          : "Sign in with your CineBridge username and SECRET_TOKEN (or JELLYFIN_PASSWORD).";
       this._sendJson(req, res, 200, {
-        LoginDisclaimer: "Sign in with your CineBridge username and SECRET_TOKEN (or JELLYFIN_PASSWORD).",
+        LoginDisclaimer: disclaimer,
         CustomCss: "",
         SplashscreenEnabled: false,
       });
@@ -1177,8 +1305,17 @@ export class JellyfinRouter {
     }
 
     if (lowerPath === "/users/public") {
-      // Return empty array so user types username/password cleanly (prevents username leak)
-      this._sendJson(req, res, 200, []);
+      if (this.config.jellyfinShowPublicUsers) {
+        const profiles = this.metadata.listProfiles();
+        const dtos = [];
+        for (const p of profiles) {
+          dtos.push(await this._buildUserDtoForProfile(p));
+        }
+        this._sendJson(req, res, 200, dtos);
+      } else {
+        // Default: return empty array so user types username/password cleanly (prevents username leak)
+        this._sendJson(req, res, 200, []);
+      }
       return;
     }
 
@@ -1194,25 +1331,53 @@ export class JellyfinRouter {
       }
 
       const body = await readJsonBody(req);
-      const inputUser = String(body.Username ?? body.username ?? "").trim();
+      const rawInputUser = String(body.Username ?? body.username ?? "").trim();
       const inputPw = String(body.Pw ?? body.pw ?? body.Password ?? body.password ?? "").trim();
+      const cleanUser = sanitizeProfileUsername(rawInputUser);
 
-      const userMatches = inputUser.toLowerCase() === this.username.toLowerCase();
-      const pwMatches = verifySecretToken(inputPw, this.password);
-
-      if (!userMatches || !pwMatches) {
+      if (!cleanUser || !inputPw) {
         this._recordAuthFailure(clientIp);
         this._sendJson(req, res, 401, { error: "Invalid username or password" });
         return;
       }
 
+      let profile = this.metadata.getProfileByUsername(cleanUser);
+      if (profile) {
+        if (!this._verifyPasswordForProfile(profile, inputPw)) {
+          this._recordAuthFailure(clientIp);
+          this._sendJson(req, res, 401, { error: "Invalid username or password" });
+          return;
+        }
+        this.metadata.touchProfileLogin(profile.id);
+      } else {
+        // Auto-create new profile on first login when master password matches (zero admin intervention!)
+        const masterMatches = verifySecretToken(inputPw, this.password);
+        if (!masterMatches || this.config.jellyfinAllowAutoProfiles === false) {
+          this._recordAuthFailure(clientIp);
+          this._sendJson(req, res, 401, { error: "Invalid username or password" });
+          return;
+        }
+        const maxProfiles = Math.max(1, Number(this.config.jellyfinMaxProfiles) || 25);
+        if (this.metadata.listProfiles().length >= maxProfiles) {
+          this._sendJson(req, res, 403, {
+            error: `Maximum number of user profiles reached (${maxProfiles}).`,
+          });
+          return;
+        }
+        profile = this.metadata.createProfile(cleanUser);
+        if (this.config.logLevel !== "silent" && profile) {
+          this.logger.info?.(`[jellyfin] auto-created profile "${profile.username}" (${profile.id.slice(0, 8)})`);
+        }
+      }
+
       this._clearAuthFailure(clientIp);
-      const userDto = await this._buildCurrentUserDto();
+      const userDto = await this._buildUserDtoForProfile(profile);
+      const issuedToken = this._issueTokenForProfile(profile);
 
       this._sendJson(req, res, 200, {
         User: userDto,
-        SessionInfo: this._buildSessionDto(),
-        AccessToken: this.accessToken,
+        SessionInfo: this._buildSessionDto(profile),
+        AccessToken: issuedToken,
         ServerId: this.serverId,
       });
       return;
@@ -1265,10 +1430,13 @@ export class JellyfinRouter {
     // -------------------------------------------------------------------------
     // 3. AUTHENTICATION GUARD FOR ALL OTHER JELLYFIN ENDPOINTS
     // -------------------------------------------------------------------------
-    if (!this._isAuthorized(req, searchParams)) {
+    const authUser = this._authenticateRequest(req, searchParams);
+    if (!authUser) {
       this._sendJson(req, res, 401, { error: "Unauthorized" });
       return;
     }
+    const authUserId = authUser.id;
+    const authUserToken = this._issueTokenForProfile(authUser);
 
     // -------------------------------------------------------------------------
     // 4. SYSTEM / USER / SESSION BOILERPLATE
@@ -1325,7 +1493,7 @@ export class JellyfinRouter {
     }
 
     if (lowerPath === "/sessions" && req.method === "GET") {
-      this._sendJson(req, res, 200, [this._buildSessionDto()]);
+      this._sendJson(req, res, 200, [this._buildSessionDto(authUser)]);
       return;
     }
 
@@ -1333,12 +1501,12 @@ export class JellyfinRouter {
       this._sendJson(req, res, 200, {
         Items: [
           {
-            Id: this.userId,
+            Id: authUserId,
             Name: "Swiftfin / iOS",
             AppName: "Swiftfin",
             AppVersion: "1.0.0",
-            LastUserId: this.userId,
-            LastUserName: this.username,
+            LastUserId: authUserId,
+            LastUserName: authUser.username,
             DateLastActivity: new Date().toISOString(),
           },
         ],
@@ -1372,30 +1540,96 @@ export class JellyfinRouter {
 
     // User list (GET /Users)
     if (lowerPath === "/users" && req.method === "GET") {
-      this._sendJson(req, res, 200, [await this._buildCurrentUserDto()]);
-      return;
-    }
-
-    // User Configuration (GET / POST /Users/:id/Configuration or /Users/Configuration)
-    if (/^\/users(?:\/[^/]+)?\/configuration$/i.test(lowerPath)) {
-      const views = await this.metadata.getLibraryViews();
-      const defaultOrder = views.map((v) => v.id);
-      if (req.method === "POST") {
-        const body = await readJsonBody(req);
-        this.metadata.updateUserConfig(body);
-        this._sendEmpty(res, 204);
+      if (authUser.isAdmin) {
+        const dtos = [];
+        for (const p of this.metadata.listProfiles()) {
+          dtos.push(await this._buildUserDtoForProfile(p));
+        }
+        this._sendJson(req, res, 200, dtos);
       } else {
-        this._sendJson(req, res, 200, this.metadata.getUserConfig(defaultOrder));
+        this._sendJson(req, res, 200, [await this._buildUserDtoForProfile(authUser)]);
       }
       return;
     }
 
-    // User Password change (managed by Docker environment variables)
-    if (/^\/users(?:\/[^/]+)?\/password$/i.test(lowerPath) && req.method === "POST") {
-      this._sendJson(req, res, 400, {
-        Message:
-          "Password is managed via Docker environment variables (SECRET_TOKEN or JELLYFIN_PASSWORD).",
+    // User Configuration (GET / POST /Users/:id/Configuration or /Users/Configuration)
+    const userCfgMatch = /^\/users(?:\/([^/]+))?\/configuration$/i.exec(relPath);
+    if (userCfgMatch) {
+      const targetProfile = this._resolveTargetProfile(userCfgMatch[1], authUser, {
+        requireSelfOrAdmin: true,
       });
+      if (!targetProfile) {
+        this._sendJson(req, res, 403, { error: "Forbidden" });
+        return;
+      }
+      const views = await this.metadata.getLibraryViews();
+      const defaultOrder = views.map((v) => v.id);
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        this.metadata.updateUserConfig(body, targetProfile.id);
+        this._sendEmpty(res, 204);
+      } else {
+        this._sendJson(req, res, 200, this.metadata.getUserConfig(defaultOrder, targetProfile.id));
+      }
+      return;
+    }
+
+    // Self-Service Per-Profile Password Change (POST /Users/:id/Password or /Users/Password)
+    const userPwMatch = /^\/users(?:\/([^/]+))?\/password$/i.exec(relPath);
+    if (userPwMatch && req.method === "POST") {
+      const targetProfile = this._resolveTargetProfile(userPwMatch[1], authUser, {
+        requireSelfOrAdmin: true,
+      });
+      if (!targetProfile) {
+        this._sendJson(req, res, 403, { Message: "Forbidden" });
+        return;
+      }
+
+      const clientIp = extractClientIp(req);
+      const limit = this._checkAuthRateLimit(clientIp);
+      if (limit.blocked) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        this._sendJson(req, res, 429, {
+          Message: "Too many failed attempts. Try again later.",
+        });
+        return;
+      }
+
+      const body = await readJsonBody(req);
+      const currentPw = String(body.CurrentPw ?? body.currentPw ?? "").trim();
+      const newPw = String(body.NewPw ?? body.newPw ?? "").trim();
+      const resetPw = Boolean(body.ResetPassword ?? body.resetPassword);
+
+      // Non-admin users must always verify their current password before changing/resetting it
+      if (!authUser.isAdmin || targetProfile.id === authUser.id) {
+        if (!this._verifyPasswordForProfile(targetProfile, currentPw)) {
+          this._recordAuthFailure(clientIp);
+          this._sendJson(req, res, 401, { Message: "Current password is incorrect." });
+          return;
+        }
+      }
+      this._clearAuthFailure(clientIp);
+
+      if (resetPw) {
+        this.metadata.setProfilePasswordHash(targetProfile.id, "", {
+          bumpTokenVersion: targetProfile.id !== authUser.id,
+        });
+        this._sendEmpty(res, 204);
+        return;
+      }
+
+      if (newPw.length < 4 || newPw.length > 128) {
+        this._sendJson(req, res, 400, {
+          Message: "New password must be between 4 and 128 characters.",
+        });
+        return;
+      }
+
+      const hashed = hashUserPassword(newPw);
+      this.metadata.setProfilePasswordHash(targetProfile.id, hashed, {
+        bumpTokenVersion: targetProfile.id !== authUser.id,
+      });
+      this._sendEmpty(res, 204);
       return;
     }
 
@@ -1415,8 +1649,16 @@ export class JellyfinRouter {
       return;
     }
 
-    if (lowerPath === "/users/me" || /^\/users\/[^/]+$/i.test(lowerPath)) {
-      this._sendJson(req, res, 200, await this._buildCurrentUserDto());
+    const singleUserMatch = /^\/users\/([^/]+)$/i.exec(relPath);
+    if (singleUserMatch && req.method === "GET") {
+      const targetProfile = this._resolveTargetProfile(singleUserMatch[1], authUser, {
+        requireSelfOrAdmin: true,
+      });
+      if (!targetProfile) {
+        this._sendJson(req, res, 403, { error: "Forbidden" });
+        return;
+      }
+      this._sendJson(req, res, 200, await this._buildUserDtoForProfile(targetProfile));
       return;
     }
 
@@ -1455,10 +1697,15 @@ export class JellyfinRouter {
       const client = getQueryParam(searchParams, "client") || "Swiftfin";
       if (req.method === "POST") {
         const body = await readJsonBody(req);
-        this.metadata.updateDisplayPreferences(prefId, body);
+        this.metadata.updateDisplayPreferences(prefId, body, authUserId);
         this._sendEmpty(res, 204);
       } else {
-        this._sendJson(req, res, 200, this.metadata.getDisplayPreferences(prefId, client));
+        this._sendJson(
+          req,
+          res,
+          200,
+          this.metadata.getDisplayPreferences(prefId, client, authUserId)
+        );
       }
       return;
     }
@@ -1643,7 +1890,7 @@ export class JellyfinRouter {
       const parentId = normalizeGuid(getQueryParam(searchParams, "ParentId"));
       const parentDec = parentId ? decodeJellyfinId(parentId) : null;
 
-      let ids = this.metadata.getResumableItemIds(Math.max(limit * 4, 50));
+      let ids = this.metadata.getResumableItemIds(Math.max(limit * 4, 50), authUserId);
       if (parentDec) {
         ids = ids.filter((id) => {
           const d = decodeJellyfinId(id);
@@ -1660,7 +1907,7 @@ export class JellyfinRouter {
         });
       }
 
-      const items = await this._buildItemsByIds(ids.slice(0, limit), limit);
+      const items = await this._buildItemsByIds(ids.slice(0, limit), limit, authUserId);
       this._sendJson(req, res, 200, {
         Items: items,
         TotalRecordCount: items.length,
@@ -1692,7 +1939,7 @@ export class JellyfinRouter {
       const filterSeriesId = normalizeGuid(getQueryParam(searchParams, "SeriesId"));
       const filterDec = filterSeriesId ? decodeJellyfinId(filterSeriesId) : null;
 
-      let watchedList = this.metadata.getLatestWatchedEpisodesBySeries(limit);
+      let watchedList = this.metadata.getLatestWatchedEpisodesBySeries(limit, authUserId);
       if (filterDec?.imdbId) {
         watchedList = watchedList.filter((w) => w.imdbId === filterDec.imdbId);
       }
@@ -1702,7 +1949,8 @@ export class JellyfinRouter {
         const next = await this.metadata.findNextUnwatchedEpisode(
           entry.imdbId,
           entry.season,
-          entry.episode
+          entry.episode,
+          authUserId
         );
         if (next) {
           const dto = buildEpisodeDto({
@@ -1710,6 +1958,7 @@ export class JellyfinRouter {
             video: next.video,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           });
           if (dto) nextUpItems.push(dto);
         }
@@ -1735,7 +1984,7 @@ export class JellyfinRouter {
         ? await this.metadata.fetchCatalogForView(view)
         : await this.metadata.fetchCatalog(targetType);
 
-      const hidePlayed = Boolean(this.metadata.getUserConfig().HidePlayedInLatest);
+      const hidePlayed = Boolean(this.metadata.getUserConfig(undefined, authUserId).HidePlayedInLatest);
       const items = metas
         .map((meta) =>
           buildMovieOrSeriesDto({
@@ -1743,6 +1992,7 @@ export class JellyfinRouter {
             type: targetType,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
             parentId: view?.id || null,
           })
         )
@@ -1750,7 +2000,7 @@ export class JellyfinRouter {
         .slice(0, limit);
 
       // Note: Jellyfin `/Items/Latest` returns a raw JSON array (not `{ Items: [...] }`)!
-      this._sendJson(req, res, 200, items, "public, max-age=300");
+      this._sendJson(req, res, 200, items, "private, max-age=60");
       return;
     }
 
@@ -1781,6 +2031,7 @@ export class JellyfinRouter {
             type: mType,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           });
           if (!dto) continue;
           hints.push({
@@ -1837,6 +2088,7 @@ export class JellyfinRouter {
             episodeCount: seasonCounts.get(s),
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           })
         )
         .filter(Boolean);
@@ -1904,6 +2156,7 @@ export class JellyfinRouter {
                 video,
                 serverId: this.serverId,
                 metadataStore: this.metadata,
+                userId: authUserId,
               })
             )
             .filter(Boolean);
@@ -1947,6 +2200,7 @@ export class JellyfinRouter {
             video,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           })
         )
         .filter(Boolean);
@@ -1987,6 +2241,7 @@ export class JellyfinRouter {
           type: dec.kind,
           serverId: this.serverId,
           metadataStore: this.metadata,
+          userId: authUserId,
         });
         if (!dto || seenIds.has(dto.Id)) continue;
         seenIds.add(dto.Id);
@@ -2010,7 +2265,7 @@ export class JellyfinRouter {
           TotalRecordCount: items.length,
           StartIndex: 0,
         },
-        "public, max-age=600"
+        "private, max-age=120"
       );
       return;
     }
@@ -2084,12 +2339,14 @@ export class JellyfinRouter {
             episodeCount: epCount,
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           });
           const seriesDto = buildMovieOrSeriesDto({
             meta,
             type: "series",
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           });
           if (seasonDto) ancestors.push(seasonDto);
           if (seriesDto) ancestors.push(seriesDto);
@@ -2111,6 +2368,7 @@ export class JellyfinRouter {
             type: "series",
             serverId: this.serverId,
             metadataStore: this.metadata,
+            userId: authUserId,
           });
           if (seriesDto) ancestors.push(seriesDto);
         }
@@ -2230,16 +2488,19 @@ export class JellyfinRouter {
           maxActiveProbes: 1,
           timeoutMs: Math.min(this.config.mediaProbeTimeoutMs || 3500, 1500),
         });
-        const rememberedAudio = this.metadata.getRememberedAudioSelection(dec.id);
+        const rememberedAudio = this.metadata.getRememberedAudioSelection(dec.id, "", authUserId);
         const mediaSources = this._applyStreamPreferences(upgradedSources, {
           prefs,
           rememberedAudio,
+          userId: authUserId,
+          userApiKey: authUserToken,
         });
         const dto = buildMovieOrSeriesDto({
           meta,
           type: "movie",
           serverId: this.serverId,
           metadataStore: this.metadata,
+          userId: authUserId,
           mediaSources,
         });
         this._sendJson(req, res, 200, dto);
@@ -2252,6 +2513,7 @@ export class JellyfinRouter {
           type: "series",
           serverId: this.serverId,
           metadataStore: this.metadata,
+          userId: authUserId,
         });
         this._sendJson(req, res, 200, dto);
         return;
@@ -2265,6 +2527,7 @@ export class JellyfinRouter {
           episodeCount: epCount,
           serverId: this.serverId,
           metadataStore: this.metadata,
+          userId: authUserId,
         });
         this._sendJson(req, res, 200, dto);
         return;
@@ -2294,16 +2557,23 @@ export class JellyfinRouter {
           maxActiveProbes: 1,
           timeoutMs: Math.min(this.config.mediaProbeTimeoutMs || 3500, 1500),
         });
-        const rememberedAudio = this.metadata.getRememberedAudioSelection(dec.id, dec.imdbId);
+        const rememberedAudio = this.metadata.getRememberedAudioSelection(
+          dec.id,
+          dec.imdbId,
+          authUserId
+        );
         const mediaSources = this._applyStreamPreferences(upgradedSources, {
           prefs,
           rememberedAudio,
+          userId: authUserId,
+          userApiKey: authUserToken,
         });
         const dto = buildEpisodeDto({
           seriesMeta: meta,
           video: video || { season: dec.season, episode: dec.episode },
           serverId: this.serverId,
           metadataStore: this.metadata,
+          userId: authUserId,
           mediaSources,
         });
         this._sendJson(req, res, 200, dto);
@@ -2360,7 +2630,7 @@ export class JellyfinRouter {
       // 12a. Direct batch lookup by `Ids=id1,id2,...`
       if (idsParam) {
         const idList = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
-        const items = await this._buildItemsByIds(idList, limit);
+        const items = await this._buildItemsByIds(idList, limit, authUserId);
         this._sendJson(req, res, 200, {
           Items: items,
           TotalRecordCount: items.length,
@@ -2371,8 +2641,8 @@ export class JellyfinRouter {
 
       // 12b. User-state driven lists (Favorites / Resumable / Played) when browsing without SearchTerm
       if (!searchTerm && (filtersParam.includes("isfavorite") || isFavParam === "true")) {
-        const favIds = this.metadata.getFavoriteItemIds(limit + startIndex);
-        let items = await this._buildItemsByIds(favIds, limit + startIndex);
+        const favIds = this.metadata.getFavoriteItemIds(limit + startIndex, authUserId);
+        let items = await this._buildItemsByIds(favIds, limit + startIndex, authUserId);
         if (includeTypes.length > 0) {
           items = items.filter((it) => includeTypes.includes(String(it.Type || "").toLowerCase()));
         }
@@ -2388,7 +2658,10 @@ export class JellyfinRouter {
 
       if (!searchTerm && filtersParam.includes("isresumable")) {
         const pDec = parentId ? decodeJellyfinId(parentId) : null;
-        let resumeIds = this.metadata.getResumableItemIds(Math.max((limit + startIndex) * 4, 50));
+        let resumeIds = this.metadata.getResumableItemIds(
+          Math.max((limit + startIndex) * 4, 50),
+          authUserId
+        );
         if (pDec?.kind === "series") {
           resumeIds = resumeIds.filter((id) => {
             const d = decodeJellyfinId(id);
@@ -2400,7 +2673,7 @@ export class JellyfinRouter {
             return d?.kind === "episode" && d.imdbId === pDec.imdbId && d.season === pDec.season;
           });
         }
-        let items = await this._buildItemsByIds(resumeIds, limit + startIndex);
+        let items = await this._buildItemsByIds(resumeIds, limit + startIndex, authUserId);
         if (includeTypes.length > 0) {
           items = items.filter((it) => includeTypes.includes(String(it.Type || "").toLowerCase()));
         }
@@ -2414,8 +2687,8 @@ export class JellyfinRouter {
       }
 
       if (!searchTerm && !parentId && (filtersParam.includes("isplayed") || isPlayedParam === "true")) {
-        const playedIds = this.metadata.getPlayedItemIds(limit + startIndex);
-        let items = await this._buildItemsByIds(playedIds, limit + startIndex);
+        const playedIds = this.metadata.getPlayedItemIds(limit + startIndex, authUserId);
+        let items = await this._buildItemsByIds(playedIds, limit + startIndex, authUserId);
         if (includeTypes.length > 0) {
           items = items.filter((it) => includeTypes.includes(String(it.Type || "").toLowerCase()));
         }
@@ -2458,6 +2731,7 @@ export class JellyfinRouter {
                   video,
                   serverId: this.serverId,
                   metadataStore: this.metadata,
+                  userId: authUserId,
                 })
               )
               .filter(Boolean);
@@ -2483,6 +2757,7 @@ export class JellyfinRouter {
                 episodeCount: seasonCounts.get(s),
                 serverId: this.serverId,
                 metadataStore: this.metadata,
+                userId: authUserId,
               })
             )
             .filter(Boolean);
@@ -2502,6 +2777,7 @@ export class JellyfinRouter {
                 video,
                 serverId: this.serverId,
                 metadataStore: this.metadata,
+                userId: authUserId,
               })
             )
             .filter(Boolean);
@@ -2531,6 +2807,7 @@ export class JellyfinRouter {
                 type: view.type,
                 serverId: this.serverId,
                 metadataStore: this.metadata,
+                userId: authUserId,
                 parentId: view.id,
               })
             )
@@ -2552,7 +2829,7 @@ export class JellyfinRouter {
               TotalRecordCount: totalCount,
               StartIndex: startIndex,
             },
-            "public, max-age=120"
+            "private, max-age=60"
           );
           return;
         }
@@ -2580,6 +2857,7 @@ export class JellyfinRouter {
                   type: "movie",
                   serverId: this.serverId,
                   metadataStore: this.metadata,
+                  userId: authUserId,
                 })
               )
             )
@@ -2596,6 +2874,7 @@ export class JellyfinRouter {
                   type: "series",
                   serverId: this.serverId,
                   metadataStore: this.metadata,
+                  userId: authUserId,
                 })
               )
             )
@@ -2617,7 +2896,7 @@ export class JellyfinRouter {
           TotalRecordCount: searchTerm ? combined.length : Math.max(startIndex + sliced.length + 50, combined.length),
           StartIndex: startIndex,
         },
-        "public, max-age=120"
+        "private, max-age=60"
       );
       return;
     }
@@ -2677,20 +2956,23 @@ export class JellyfinRouter {
       });
       const rememberedAudio = this.metadata.getRememberedAudioSelection(
         dec.id,
-        dec.kind === "episode" ? dec.imdbId : ""
+        dec.kind === "episode" ? dec.imdbId : "",
+        authUserId
       );
       const filteredSources = this._applyStreamPreferences(upgradedSources, {
         requestedSubIndex,
         requestedAudioIndex,
         prefs,
         rememberedAudio,
+        userId: authUserId,
+        userApiKey: authUserToken,
       });
 
       // Remember explicit audio track selection for resume & subsequent episodes
       if (
         requestedAudioIndex !== null &&
         requestedAudioIndex >= 0 &&
-        this.metadata.getUserConfig().RememberAudioSelections !== false
+        this.metadata.getUserConfig(undefined, authUserId).RememberAudioSelections !== false
       ) {
         const primaryMs = filteredSources[0];
         const chosenTrack = primaryMs?.MediaStreams?.find(
@@ -2702,6 +2984,7 @@ export class JellyfinRouter {
             mediaSourceId: primaryMs.Id,
             audioIndex: requestedAudioIndex,
             language: chosenTrack.Language || "",
+            userId: authUserId,
           });
         }
       }
@@ -2907,7 +3190,7 @@ export class JellyfinRouter {
         if (
           reportedAudioIdx !== null &&
           reportedAudioIdx >= 0 &&
-          this.metadata.getUserConfig().RememberAudioSelections !== false
+          this.metadata.getUserConfig(undefined, authUserId).RememberAudioSelections !== false
         ) {
           const matchedAudio = msRecord?.probedMedia?.audioTracks?.find(
             (t) => t.index === reportedAudioIdx
@@ -2922,6 +3205,7 @@ export class JellyfinRouter {
             mediaSourceId: msId || "",
             audioIndex: reportedAudioIdx,
             language: fallbackLang,
+            userId: authUserId,
           });
         }
 
@@ -2930,7 +3214,11 @@ export class JellyfinRouter {
           this.runtimeCache.get(itemId);
         const runtimeTicks =
           cachedRuntime || (dec?.kind === "movie" ? 115 * 600_000_000 : 48 * 600_000_000);
-        const userData = this.metadata.updateProgress(itemId, { positionTicks, runtimeTicks });
+        const userData = this.metadata.updateProgress(itemId, {
+          positionTicks,
+          runtimeTicks,
+          userId: authUserId,
+        });
 
         // Smart Next-Episode Pre-warm: once viewer passes 80% of an episode,
         // silently warm torrent/subtitle JSON list for the next episode (zero video downloading).
@@ -2939,7 +3227,7 @@ export class JellyfinRouter {
           runtimeTicks > 0 &&
           (userData.Played || positionTicks / runtimeTicks >= 0.8)
         ) {
-          const prewarmKey = `${dec.imdbId}:${dec.season}:${dec.episode}|${cfgPathPrefix}`;
+          const prewarmKey = `${authUserId}|${dec.imdbId}:${dec.season}:${dec.episode}|${cfgPathPrefix}`;
           if (!this.prewarmedNextEp.get(prewarmKey)) {
             this.prewarmedNextEp.set(prewarmKey, true);
             void this._prewarmNextEpisode({
@@ -2950,6 +3238,7 @@ export class JellyfinRouter {
               cfgKey: cfgPathPrefix,
               jfPublicBase,
               addonPublicBase,
+              userId: authUserId,
             });
           }
         }
@@ -2958,11 +3247,18 @@ export class JellyfinRouter {
       return;
     }
 
-    const playedMatch = /^\/(?:users\/[^/]+\/)?(?:playeditems|userplayeditems)\/([^/]+)$/i.exec(
+    const playedMatch = /^\/(?:users\/([^/]+)\/)?(?:playeditems|userplayeditems)\/([^/]+)$/i.exec(
       relPath
     );
     if (playedMatch && (req.method === "POST" || req.method === "DELETE")) {
-      const itemId = normalizeGuid(playedMatch[1]);
+      const targetProfile = this._resolveTargetProfile(playedMatch[1], authUser, {
+        requireSelfOrAdmin: true,
+      });
+      if (!targetProfile) {
+        this._sendJson(req, res, 403, { error: "Forbidden" });
+        return;
+      }
+      const itemId = normalizeGuid(playedMatch[2]);
       const isPlayed = req.method === "POST";
       const dec = decodeJellyfinId(itemId);
       let data;
@@ -2973,21 +3269,28 @@ export class JellyfinRouter {
           dec.imdbId,
           meta?.videos || [],
           isPlayed,
-          { seasonNumber: dec.kind === "season" ? dec.season : null }
+          { seasonNumber: dec.kind === "season" ? dec.season : null, userId: targetProfile.id }
         );
       } else {
-        data = this.metadata.setPlayed(itemId, isPlayed);
+        data = this.metadata.setPlayed(itemId, isPlayed, targetProfile.id);
       }
       this._sendJson(req, res, 200, data);
       return;
     }
 
-    const favMatch = /^\/(?:users\/[^/]+\/)?(?:favoriteitems|userfavoriteitems)\/([^/]+)$/i.exec(
+    const favMatch = /^\/(?:users\/([^/]+)\/)?(?:favoriteitems|userfavoriteitems)\/([^/]+)$/i.exec(
       relPath
     );
     if (favMatch && (req.method === "POST" || req.method === "DELETE")) {
-      const itemId = normalizeGuid(favMatch[1]);
-      const data = this.metadata.setFavorite(itemId, req.method === "POST");
+      const targetProfile = this._resolveTargetProfile(favMatch[1], authUser, {
+        requireSelfOrAdmin: true,
+      });
+      if (!targetProfile) {
+        this._sendJson(req, res, 403, { error: "Forbidden" });
+        return;
+      }
+      const itemId = normalizeGuid(favMatch[2]);
+      const data = this.metadata.setFavorite(itemId, req.method === "POST", targetProfile.id);
       this._sendJson(req, res, 200, data);
       return;
     }

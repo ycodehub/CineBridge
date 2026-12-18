@@ -20,10 +20,14 @@ import {
   LIB_MOVIES_ID,
   LIB_SERIES_ID,
   decodeJellyfinId,
+  deriveUserId,
   encodeGenreId,
   encodeImdbItemId,
   encodeLibraryId,
   encodePersonId,
+  normalizeGuid,
+  normalizeUsernameKey,
+  sanitizeProfileUsername,
 } from "./ids.js";
 
 const DEFAULT_FALLBACK_CATALOG = "https://v3-cinemeta.strem.io";
@@ -274,14 +278,21 @@ export class JellyfinMetadataStore {
     this.segmentsCache = new SingleFlightCache(86_400_000, 1000); // 24h Skip Intro cache
     this.segmentsBreaker = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 120_000 });
 
-    this.watchState = new Map();
-    this.userConfig = { ...DEFAULT_USER_CONFIG };
-    this.displayPrefs = new Map();
+    this.primaryUsername = sanitizeProfileUsername(config.jellyfinUsername || "admin") || "admin";
+    this.primaryUserId = deriveUserId(this.primaryUsername, config.secretToken);
+
+    this.profiles = new Map(); // userId -> profile record
+    this.profilesByCanonical = new Map(); // canonicalName -> userId
+    this.watchStateByUser = new Map(); // userId -> Map<itemId, row>
+    this.userSettingsByUser = new Map(); // userId -> { userConfig, displayPrefs: Map, audioSelections: Map }
+
     this.knownGenres = new Map(); // genreId -> displayName (from seen catalog/meta items)
     this.manifestGenres = new Map(); // genreId -> displayName (pre-loaded from manifest extra.options)
     this.knownPersons = new Map(); // personId -> { id, name, role, photo }
-    this.audioSelections = new Map(); // itemId or `series:<imdbId>` -> { mediaSourceId, audioIndex, language, updatedAt }
 
+    this.usersFile = config.jellyfinDataDir
+      ? path.join(config.jellyfinDataDir, "users.json")
+      : "";
     this.stateFile = config.jellyfinDataDir
       ? path.join(config.jellyfinDataDir, "watch-state.json")
       : "";
@@ -290,8 +301,220 @@ export class JellyfinMetadataStore {
       : "";
     this._saveTimer = null;
     this._settingsSaveTimer = null;
+
+    this._ensurePrimaryProfile();
+    this._loadUsers();
     this._loadWatchState();
     this._loadUserSettings();
+  }
+
+  _resolveUserKey(userId) {
+    const norm = normalizeGuid(userId);
+    return norm || this.primaryUserId;
+  }
+
+  _getUserWatchMap(userId) {
+    const key = this._resolveUserKey(userId);
+    let map = this.watchStateByUser.get(key);
+    if (!map) {
+      map = new Map();
+      this.watchStateByUser.set(key, map);
+    }
+    return map;
+  }
+
+  _getUserSettingsBucket(userId) {
+    const key = this._resolveUserKey(userId);
+    let bucket = this.userSettingsByUser.get(key);
+    if (!bucket) {
+      bucket = {
+        userConfig: { ...DEFAULT_USER_CONFIG },
+        displayPrefs: new Map(),
+        audioSelections: new Map(),
+      };
+      this.userSettingsByUser.set(key, bucket);
+    }
+    return bucket;
+  }
+
+  _ensurePrimaryProfile() {
+    const canonical = normalizeUsernameKey(this.primaryUsername) || "admin";
+    const nowIso = new Date().toISOString();
+    const existing = this.profiles.get(this.primaryUserId);
+    if (existing) {
+      existing.username = this.primaryUsername;
+      existing.canonicalName = canonical;
+      existing.isPrimary = true;
+      existing.isAdmin = Boolean(this.config.jellyfinIsAdmin);
+      this.profilesByCanonical.set(canonical, this.primaryUserId);
+      return existing;
+    }
+    const profile = {
+      id: this.primaryUserId,
+      username: this.primaryUsername,
+      canonicalName: canonical,
+      isPrimary: true,
+      isAdmin: Boolean(this.config.jellyfinIsAdmin),
+      passwordHash: "",
+      tokenVersion: 0,
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+    };
+    this.profiles.set(profile.id, profile);
+    this.profilesByCanonical.set(canonical, profile.id);
+    return profile;
+  }
+
+  _loadUsers() {
+    if (!this.usersFile) return;
+    try {
+      if (!fs.existsSync(this.usersFile)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.usersFile, "utf8"));
+      const rawList = Array.isArray(parsed?.profiles) ? parsed.profiles : [];
+      for (const row of rawList) {
+        const cleanName = sanitizeProfileUsername(row?.username);
+        if (!cleanName) continue;
+        const canonical = normalizeUsernameKey(cleanName);
+        if (!canonical) continue;
+        const derivedId = deriveUserId(canonical, this.config.secretToken);
+        const isPrimary = derivedId === this.primaryUserId;
+        const profile = {
+          id: derivedId,
+          username: isPrimary ? this.primaryUsername : cleanName,
+          canonicalName: canonical,
+          isPrimary,
+          isAdmin: isPrimary ? Boolean(this.config.jellyfinIsAdmin) : Boolean(row?.isAdmin),
+          passwordHash: typeof row?.passwordHash === "string" ? row.passwordHash : "",
+          tokenVersion: Math.max(0, Number.parseInt(row?.tokenVersion, 10) || 0),
+          createdAt: typeof row?.createdAt === "string" ? row.createdAt : new Date().toISOString(),
+          lastLoginAt:
+            typeof row?.lastLoginAt === "string" ? row.lastLoginAt : new Date().toISOString(),
+        };
+        this.profiles.set(profile.id, profile);
+        this.profilesByCanonical.set(canonical, profile.id);
+      }
+      this._ensurePrimaryProfile();
+    } catch (err) {
+      this.logger.warn?.(`[jellyfin] could not load user profiles: ${err.message}`);
+    }
+  }
+
+  _saveUsersSync() {
+    if (!this.usersFile) return;
+    try {
+      fs.mkdirSync(path.dirname(this.usersFile), { recursive: true });
+      const payload = {
+        version: 1,
+        profiles: this.listProfiles(),
+      };
+      fs.writeFileSync(this.usersFile, JSON.stringify(payload, null, 2), "utf8");
+    } catch (err) {
+      this.logger.warn?.(`[jellyfin] could not save user profiles: ${err.message}`);
+    }
+  }
+
+  getProfileById(userId) {
+    const id = normalizeGuid(userId);
+    if (!id) return null;
+    return this.profiles.get(id) || null;
+  }
+
+  getProfileByUsername(rawUsername) {
+    const canonical = normalizeUsernameKey(rawUsername);
+    if (!canonical) return null;
+    const id = this.profilesByCanonical.get(canonical);
+    return id ? this.profiles.get(id) || null : null;
+  }
+
+  listProfiles() {
+    return [...this.profiles.values()].sort((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+      return a.username.localeCompare(b.username);
+    });
+  }
+
+  createProfile(rawUsername, { isAdmin = false } = {}) {
+    const cleanName = sanitizeProfileUsername(rawUsername);
+    if (!cleanName) return null;
+    const canonical = normalizeUsernameKey(cleanName);
+    const existingId = this.profilesByCanonical.get(canonical);
+    if (existingId && this.profiles.has(existingId)) {
+      return this.profiles.get(existingId);
+    }
+
+    const id = deriveUserId(canonical, this.config.secretToken);
+    const nowIso = new Date().toISOString();
+    const profile = {
+      id,
+      username: cleanName,
+      canonicalName: canonical,
+      isPrimary: id === this.primaryUserId,
+      isAdmin: id === this.primaryUserId ? Boolean(this.config.jellyfinIsAdmin) : Boolean(isAdmin),
+      passwordHash: "",
+      tokenVersion: 0,
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+    };
+    this.profiles.set(profile.id, profile);
+    this.profilesByCanonical.set(canonical, profile.id);
+    this._saveUsersSync();
+    return profile;
+  }
+
+  touchProfileLogin(userId) {
+    const profile = this.getProfileById(userId);
+    if (!profile) return;
+    profile.lastLoginAt = new Date().toISOString();
+    this._saveUsersSync();
+  }
+
+  setProfilePasswordHash(userId, passwordHash, { bumpTokenVersion = false } = {}) {
+    const profile = this.getProfileById(userId);
+    if (!profile) return null;
+    profile.passwordHash = typeof passwordHash === "string" ? passwordHash : "";
+    if (bumpTokenVersion) {
+      profile.tokenVersion = (Number(profile.tokenVersion) || 0) + 1;
+    }
+    this._saveUsersSync();
+    return profile;
+  }
+
+  deleteProfile(userId) {
+    const profile = this.getProfileById(userId);
+    if (!profile || profile.isPrimary) return false;
+    this.profiles.delete(profile.id);
+    this.profilesByCanonical.delete(profile.canonicalName);
+    this.watchStateByUser.delete(profile.id);
+    this.userSettingsByUser.delete(profile.id);
+    this._saveUsersSync();
+    this._scheduleSave();
+    this._scheduleSettingsSave();
+    return true;
+  }
+
+  listProfileSummaries() {
+    return this.listProfiles().map((p) => {
+      const watchMap = this.watchStateByUser.get(p.id);
+      let watchedCount = 0;
+      let favoriteCount = 0;
+      if (watchMap) {
+        for (const row of watchMap.values()) {
+          if (row?.played) watchedCount += 1;
+          if (row?.isFavorite) favoriteCount += 1;
+        }
+      }
+      return {
+        id: p.id,
+        username: p.username,
+        isPrimary: Boolean(p.isPrimary),
+        isAdmin: Boolean(p.isAdmin),
+        hasCustomPassword: Boolean(p.passwordHash),
+        watchedCount,
+        favoriteCount,
+        createdAt: p.createdAt,
+        lastLoginAt: p.lastLoginAt,
+      };
+    });
   }
 
   get primaryBases() {
@@ -330,8 +553,20 @@ export class JellyfinMetadataStore {
       if (fs.existsSync(this.stateFile)) {
         const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
         if (parsed && typeof parsed === "object") {
-          for (const [k, v] of Object.entries(parsed)) {
-            this.watchState.set(k, v);
+          if (parsed.version === 2 && parsed.users && typeof parsed.users === "object") {
+            for (const [uid, itemsObj] of Object.entries(parsed.users)) {
+              if (!itemsObj || typeof itemsObj !== "object") continue;
+              const map = this._getUserWatchMap(uid);
+              for (const [itemId, row] of Object.entries(itemsObj)) {
+                if (row && typeof row === "object") map.set(itemId, row);
+              }
+            }
+          } else {
+            // Transparent v1 -> v2 migration into the primary profile
+            const primaryMap = this._getUserWatchMap(this.primaryUserId);
+            for (const [k, v] of Object.entries(parsed)) {
+              if (v && typeof v === "object") primaryMap.set(k, v);
+            }
           }
         }
       }
@@ -345,18 +580,31 @@ export class JellyfinMetadataStore {
     try {
       if (fs.existsSync(this.settingsFile)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsFile, "utf8"));
-        if (parsed?.userConfig && typeof parsed.userConfig === "object") {
-          this.userConfig = { ...DEFAULT_USER_CONFIG, ...parsed.userConfig };
-        }
-        if (parsed?.displayPrefs && typeof parsed.displayPrefs === "object") {
-          for (const [k, v] of Object.entries(parsed.displayPrefs)) {
-            if (v && typeof v === "object") this.displayPrefs.set(k, v);
+        const hydrateBucket = (uid, raw) => {
+          if (!raw || typeof raw !== "object") return;
+          const bucket = this._getUserSettingsBucket(uid);
+          if (raw.userConfig && typeof raw.userConfig === "object") {
+            bucket.userConfig = { ...DEFAULT_USER_CONFIG, ...raw.userConfig };
           }
-        }
-        if (parsed?.audioSelections && typeof parsed.audioSelections === "object") {
-          for (const [k, v] of Object.entries(parsed.audioSelections)) {
-            if (v && typeof v === "object") this.audioSelections.set(k, v);
+          if (raw.displayPrefs && typeof raw.displayPrefs === "object") {
+            for (const [k, v] of Object.entries(raw.displayPrefs)) {
+              if (v && typeof v === "object") bucket.displayPrefs.set(k, v);
+            }
           }
+          if (raw.audioSelections && typeof raw.audioSelections === "object") {
+            for (const [k, v] of Object.entries(raw.audioSelections)) {
+              if (v && typeof v === "object") bucket.audioSelections.set(k, v);
+            }
+          }
+        };
+
+        if (parsed?.version === 2 && parsed.users && typeof parsed.users === "object") {
+          for (const [uid, raw] of Object.entries(parsed.users)) {
+            hydrateBucket(uid, raw);
+          }
+        } else if (parsed && typeof parsed === "object") {
+          // Transparent v1 -> v2 migration into the primary profile
+          hydrateBucket(this.primaryUserId, parsed);
         }
       }
     } catch (err) {
@@ -371,8 +619,17 @@ export class JellyfinMetadataStore {
       this._saveTimer = null;
       try {
         fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
-        const obj = Object.fromEntries(this.watchState.entries());
-        fs.writeFileSync(this.stateFile, JSON.stringify(obj, null, 2), "utf8");
+        const users = {};
+        for (const [uid, map] of this.watchStateByUser.entries()) {
+          if (map.size > 0) {
+            users[uid] = Object.fromEntries(map.entries());
+          }
+        }
+        fs.writeFileSync(
+          this.stateFile,
+          JSON.stringify({ version: 2, users }, null, 2),
+          "utf8"
+        );
       } catch (err) {
         this.logger.warn?.(`[jellyfin] could not save watch state: ${err.message}`);
       }
@@ -387,12 +644,19 @@ export class JellyfinMetadataStore {
       this._settingsSaveTimer = null;
       try {
         fs.mkdirSync(path.dirname(this.settingsFile), { recursive: true });
-        const payload = {
-          userConfig: this.userConfig,
-          displayPrefs: Object.fromEntries(this.displayPrefs.entries()),
-          audioSelections: Object.fromEntries(this.audioSelections.entries()),
-        };
-        fs.writeFileSync(this.settingsFile, JSON.stringify(payload, null, 2), "utf8");
+        const users = {};
+        for (const [uid, bucket] of this.userSettingsByUser.entries()) {
+          users[uid] = {
+            userConfig: bucket.userConfig,
+            displayPrefs: Object.fromEntries(bucket.displayPrefs.entries()),
+            audioSelections: Object.fromEntries(bucket.audioSelections.entries()),
+          };
+        }
+        fs.writeFileSync(
+          this.settingsFile,
+          JSON.stringify({ version: 2, users }, null, 2),
+          "utf8"
+        );
       } catch (err) {
         this.logger.warn?.(`[jellyfin] could not save user settings: ${err.message}`);
       }
@@ -400,32 +664,35 @@ export class JellyfinMetadataStore {
     this._settingsSaveTimer.unref?.();
   }
 
-  getUserConfig(defaultOrderedViews = [LIB_MOVIES_ID, LIB_SERIES_ID]) {
-    const merged = { ...DEFAULT_USER_CONFIG, ...this.userConfig };
+  getUserConfig(defaultOrderedViews = [LIB_MOVIES_ID, LIB_SERIES_ID], userId = null) {
+    const bucket = this._getUserSettingsBucket(userId);
+    const merged = { ...DEFAULT_USER_CONFIG, ...bucket.userConfig };
     if (!Array.isArray(merged.OrderedViews) || merged.OrderedViews.length === 0) {
       merged.OrderedViews = [...defaultOrderedViews];
     }
     return merged;
   }
 
-  updateUserConfig(patch) {
-    if (!patch || typeof patch !== "object") return this.getUserConfig();
+  updateUserConfig(patch, userId = null) {
+    const bucket = this._getUserSettingsBucket(userId);
+    if (!patch || typeof patch !== "object") return this.getUserConfig(undefined, userId);
     const allowedKeys = Object.keys(DEFAULT_USER_CONFIG);
     for (const key of allowedKeys) {
       const camelKey = key[0].toLowerCase() + key.slice(1);
       if (patch[key] !== undefined) {
-        this.userConfig[key] = patch[key];
+        bucket.userConfig[key] = patch[key];
       } else if (patch[camelKey] !== undefined) {
-        this.userConfig[key] = patch[camelKey];
+        bucket.userConfig[key] = patch[camelKey];
       }
     }
     this._scheduleSettingsSave();
-    return this.getUserConfig();
+    return this.getUserConfig(undefined, userId);
   }
 
-  getDisplayPreferences(prefId = "usersettings", client = "Swiftfin") {
+  getDisplayPreferences(prefId = "usersettings", client = "Swiftfin", userId = null) {
+    const bucket = this._getUserSettingsBucket(userId);
     const key = String(prefId || "usersettings").toLowerCase();
-    const saved = this.displayPrefs.get(key);
+    const saved = bucket.displayPrefs.get(key);
     return {
       Id: prefId || "usersettings",
       SortBy: "SortName",
@@ -443,9 +710,10 @@ export class JellyfinMetadataStore {
     };
   }
 
-  updateDisplayPreferences(prefId = "usersettings", body = {}) {
+  updateDisplayPreferences(prefId = "usersettings", body = {}, userId = null) {
+    const bucket = this._getUserSettingsBucket(userId);
     const key = String(prefId || "usersettings").toLowerCase();
-    const prev = this.getDisplayPreferences(prefId);
+    const prev = this.getDisplayPreferences(prefId, "Swiftfin", userId);
     const next = {
       ...prev,
       ...(body && typeof body === "object" ? body : {}),
@@ -455,24 +723,25 @@ export class JellyfinMetadataStore {
         ...(body?.CustomPrefs && typeof body.CustomPrefs === "object" ? body.CustomPrefs : {}),
       },
     };
-    this.displayPrefs.set(key, next);
+    bucket.displayPrefs.set(key, next);
     this._scheduleSettingsSave();
     return next;
   }
 
   rememberAudioSelection(
     itemId,
-    { seriesImdbId = "", mediaSourceId = "", audioIndex = null, language = "" } = {}
+    { seriesImdbId = "", mediaSourceId = "", audioIndex = null, language = "", userId = null } = {}
   ) {
     if (!itemId) return;
+    const bucket = this._getUserSettingsBucket(userId);
     const nowIso = new Date().toISOString();
     const put = (key, value) => {
-      if (this.audioSelections.has(key)) this.audioSelections.delete(key);
-      else if (this.audioSelections.size >= 500) {
-        const oldest = this.audioSelections.keys().next().value;
-        if (oldest !== undefined) this.audioSelections.delete(oldest);
+      if (bucket.audioSelections.has(key)) bucket.audioSelections.delete(key);
+      else if (bucket.audioSelections.size >= 500) {
+        const oldest = bucket.audioSelections.keys().next().value;
+        if (oldest !== undefined) bucket.audioSelections.delete(oldest);
       }
-      this.audioSelections.set(key, value);
+      bucket.audioSelections.set(key, value);
     };
 
     const cleanLang = language && language !== "und" ? String(language).toLowerCase() : "";
@@ -493,10 +762,11 @@ export class JellyfinMetadataStore {
     this._scheduleSettingsSave();
   }
 
-  getRememberedAudioSelection(itemId, seriesImdbId = "") {
+  getRememberedAudioSelection(itemId, seriesImdbId = "", userId = null) {
+    const bucket = this._getUserSettingsBucket(userId);
     return {
-      item: itemId ? this.audioSelections.get(itemId) || null : null,
-      series: seriesImdbId ? this.audioSelections.get(`series:${seriesImdbId}`) || null : null,
+      item: itemId ? bucket.audioSelections.get(itemId) || null : null,
+      series: seriesImdbId ? bucket.audioSelections.get(`series:${seriesImdbId}`) || null : null,
     };
   }
 
@@ -567,8 +837,9 @@ export class JellyfinMetadataStore {
     return [...this.knownPersons.values()].slice(0, limit);
   }
 
-  getUserData(itemId) {
-    const row = this.watchState.get(itemId);
+  getUserData(itemId, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
+    const row = watchState.get(itemId);
     return {
       PlaybackPositionTicks: row?.positionTicks || 0,
       PlayCount: row?.playCount || 0,
@@ -581,8 +852,9 @@ export class JellyfinMetadataStore {
     };
   }
 
-  updateProgress(itemId, { positionTicks = 0, runtimeTicks = 0, played = null } = {}) {
-    const prev = this.watchState.get(itemId) || {};
+  updateProgress(itemId, { positionTicks = 0, runtimeTicks = 0, played = null, userId = null } = {}) {
+    const watchState = this._getUserWatchMap(userId);
+    const prev = watchState.get(itemId) || {};
     const pos = Math.max(0, Number(positionTicks) || 0);
     const pct =
       runtimeTicks > 0
@@ -603,13 +875,14 @@ export class JellyfinMetadataStore {
       playedPercentage: isPlayed ? 100 : pct,
       lastPlayedDate: new Date().toISOString(),
     };
-    this.watchState.set(itemId, next);
+    watchState.set(itemId, next);
     this._scheduleSave();
-    return this.getUserData(itemId);
+    return this.getUserData(itemId, userId);
   }
 
-  setPlayed(itemId, played) {
-    const prev = this.watchState.get(itemId) || {};
+  setPlayed(itemId, played, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
+    const prev = watchState.get(itemId) || {};
     const next = {
       ...prev,
       positionTicks: 0,
@@ -618,16 +891,17 @@ export class JellyfinMetadataStore {
       playedPercentage: played ? 100 : 0,
       lastPlayedDate: new Date().toISOString(),
     };
-    this.watchState.set(itemId, next);
+    watchState.set(itemId, next);
     this._scheduleSave();
-    return this.getUserData(itemId);
+    return this.getUserData(itemId, userId);
   }
 
   /**
    * Computes real watched/unplayed episode statistics for a Series or single Season
    * so Swiftfin displays accurate unplayed badges and completion progress.
    */
-  getCollectionWatchStats(imdbId, videos = [], { seasonNumber = null } = {}) {
+  getCollectionWatchStats(imdbId, videos = [], { seasonNumber = null, userId = null } = {}) {
+    const watchState = this._getUserWatchMap(userId);
     const list = (Array.isArray(videos) ? videos : []).filter((v) => {
       const s = Number.parseInt(v?.season, 10);
       const e = Number.parseInt(v?.episode ?? v?.number, 10);
@@ -652,7 +926,7 @@ export class JellyfinMetadataStore {
       const s = Number.parseInt(v.season, 10);
       const e = Number.parseInt(v.episode ?? v.number, 10);
       const epId = encodeImdbItemId("episode", imdbId, s, e);
-      if (epId && this.watchState.get(epId)?.played) {
+      if (epId && watchState.get(epId)?.played) {
         playedEpisodes += 1;
       }
     }
@@ -672,7 +946,14 @@ export class JellyfinMetadataStore {
    * Cascades Mark Played / Unplayed across all episodes of a Season or Series
    * so checkmarks, unplayed badges, and Next Up stay 100% in sync.
    */
-  setCollectionPlayed(collectionItemId, imdbId, videos = [], played, { seasonNumber = null } = {}) {
+  setCollectionPlayed(
+    collectionItemId,
+    imdbId,
+    videos = [],
+    played,
+    { seasonNumber = null, userId = null } = {}
+  ) {
+    const watchState = this._getUserWatchMap(userId);
     const nowIso = new Date().toISOString();
     const list = (Array.isArray(videos) ? videos : []).filter((v) => {
       const s = Number.parseInt(v?.season, 10);
@@ -687,8 +968,8 @@ export class JellyfinMetadataStore {
       const e = Number.parseInt(v.episode ?? v.number, 10);
       const epId = encodeImdbItemId("episode", imdbId, s, e);
       if (!epId) continue;
-      const prev = this.watchState.get(epId) || {};
-      this.watchState.set(epId, {
+      const prev = watchState.get(epId) || {};
+      watchState.set(epId, {
         ...prev,
         positionTicks: 0,
         played: Boolean(played),
@@ -698,8 +979,8 @@ export class JellyfinMetadataStore {
       });
     }
 
-    const base = this.setPlayed(collectionItemId, played);
-    const stats = this.getCollectionWatchStats(imdbId, videos, { seasonNumber });
+    const base = this.setPlayed(collectionItemId, played, userId);
+    const stats = this.getCollectionWatchStats(imdbId, videos, { seasonNumber, userId });
     return {
       ...base,
       UnplayedItemCount: stats.unplayedCount,
@@ -812,16 +1093,18 @@ export class JellyfinMetadataStore {
     );
   }
 
-  setFavorite(itemId, isFavorite) {
-    const prev = this.watchState.get(itemId) || {};
+  setFavorite(itemId, isFavorite, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
+    const prev = watchState.get(itemId) || {};
     const next = { ...prev, isFavorite: Boolean(isFavorite) };
-    this.watchState.set(itemId, next);
+    watchState.set(itemId, next);
     this._scheduleSave();
-    return this.getUserData(itemId);
+    return this.getUserData(itemId, userId);
   }
 
-  getResumableItemIds(limit = 12) {
-    return [...this.watchState.entries()]
+  getResumableItemIds(limit = 12, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
+    return [...watchState.entries()]
       .filter(([, v]) => !v.played && v.positionTicks > 0)
       .sort((a, b) =>
         String(b[1].lastPlayedDate || "").localeCompare(String(a[1].lastPlayedDate || ""))
@@ -830,8 +1113,9 @@ export class JellyfinMetadataStore {
       .map(([id]) => id);
   }
 
-  getFavoriteItemIds(limit = 50) {
-    return [...this.watchState.entries()]
+  getFavoriteItemIds(limit = 50, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
+    return [...watchState.entries()]
       .filter(([, v]) => Boolean(v.isFavorite))
       .sort((a, b) =>
         String(b[1].lastPlayedDate || "").localeCompare(String(a[1].lastPlayedDate || ""))
@@ -840,8 +1124,9 @@ export class JellyfinMetadataStore {
       .map(([id]) => id);
   }
 
-  getPlayedItemIds(limit = 50) {
-    return [...this.watchState.entries()]
+  getPlayedItemIds(limit = 50, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
+    return [...watchState.entries()]
       .filter(([, v]) => Boolean(v.played))
       .sort((a, b) =>
         String(b[1].lastPlayedDate || "").localeCompare(String(a[1].lastPlayedDate || ""))
@@ -854,9 +1139,10 @@ export class JellyfinMetadataStore {
    * Returns latest watched episode progress per series (sorted most recent first)
    * so `/Shows/NextUp` can compute the true next unwatched episode.
    */
-  getLatestWatchedEpisodesBySeries(limit = 12) {
+  getLatestWatchedEpisodesBySeries(limit = 12, userId = null) {
+    const watchState = this._getUserWatchMap(userId);
     const byImdb = new Map();
-    for (const [id, row] of this.watchState.entries()) {
+    for (const [id, row] of watchState.entries()) {
       if (!row?.played) continue;
       const dec = decodeJellyfinId(id);
       if (!dec || dec.kind !== "episode") continue;
@@ -883,7 +1169,7 @@ export class JellyfinMetadataStore {
    * Finds the next unwatched regular episode after `(afterSeason, afterEpisode)` for a series.
    * Reused by both `/Shows/NextUp` and silent Next-Episode Pre-warm.
    */
-  async findNextUnwatchedEpisode(imdbId, afterSeason, afterEpisode) {
+  async findNextUnwatchedEpisode(imdbId, afterSeason, afterEpisode, userId = null) {
     const meta = await this.fetchMeta("series", imdbId);
     const videos = (Array.isArray(meta?.videos) ? meta.videos : [])
       .filter((v) => Number.isFinite(Number(v.season)) && Number(v.season) > 0)
@@ -900,7 +1186,7 @@ export class JellyfinMetadataStore {
       const isAfter = s > afterSeason || (s === afterSeason && e > afterEpisode);
       if (!isAfter) return false;
       const epId = encodeImdbItemId("episode", imdbId, s, e);
-      return epId && !this.getUserData(epId).Played;
+      return epId && !this.getUserData(epId, userId).Played;
     });
 
     if (!meta || !nextVideo) return null;

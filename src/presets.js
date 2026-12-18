@@ -182,6 +182,9 @@ export function getServerSettings(config, { includeSecrets = false } = {}) {
     catalogProxyUrl: config.catalogProxyUrl || "",
     enableMediaProbe: config.enableMediaProbe !== false,
     enableSkipIntro: config.enableSkipIntro !== false,
+    jellyfinAllowAutoProfiles: config.jellyfinAllowAutoProfiles !== false,
+    jellyfinShowPublicUsers: Boolean(config.jellyfinShowPublicUsers),
+    jellyfinMaxProfiles: Number(config.jellyfinMaxProfiles) || 25,
     jellyfinServerName: config.jellyfinServerName || "",
     addonName: config.addonName || "CineBridge",
   };
@@ -352,6 +355,21 @@ export function validateAndNormalizeServerSettings(raw, config) {
     next.enableSkipIntro = Boolean(raw.enableSkipIntro);
   }
 
+  if (raw.jellyfinAllowAutoProfiles !== undefined) {
+    next.jellyfinAllowAutoProfiles = Boolean(raw.jellyfinAllowAutoProfiles);
+  }
+
+  if (raw.jellyfinShowPublicUsers !== undefined) {
+    next.jellyfinShowPublicUsers = Boolean(raw.jellyfinShowPublicUsers);
+  }
+
+  if (raw.jellyfinMaxProfiles !== undefined) {
+    const n = Number.parseInt(String(raw.jellyfinMaxProfiles), 10);
+    if (Number.isFinite(n)) {
+      next.jellyfinMaxProfiles = Math.min(100, Math.max(1, n));
+    }
+  }
+
   if (raw.jellyfinServerName !== undefined) {
     next.jellyfinServerName = String(raw.jellyfinServerName ?? "").trim().slice(0, 48);
   }
@@ -453,6 +471,15 @@ export function applyServerSettings(config, settings) {
   }
   if (typeof settings.enableSkipIntro === "boolean") {
     config.enableSkipIntro = settings.enableSkipIntro;
+  }
+  if (typeof settings.jellyfinAllowAutoProfiles === "boolean") {
+    config.jellyfinAllowAutoProfiles = settings.jellyfinAllowAutoProfiles;
+  }
+  if (typeof settings.jellyfinShowPublicUsers === "boolean") {
+    config.jellyfinShowPublicUsers = settings.jellyfinShowPublicUsers;
+  }
+  if (Number.isFinite(settings.jellyfinMaxProfiles)) {
+    config.jellyfinMaxProfiles = Math.min(100, Math.max(1, settings.jellyfinMaxProfiles));
   }
   if (typeof settings.jellyfinServerName === "string") {
     config.jellyfinServerName = settings.jellyfinServerName;

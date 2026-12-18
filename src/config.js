@@ -317,6 +317,9 @@ export function loadConfig(env = process.env) {
       jellyfinPassword: (process.env.JELLYFIN_PASSWORD || "").trim(),
       jellyfinServerName: (process.env.JELLYFIN_SERVER_NAME || "").trim(),
       jellyfinIsAdmin: parseBoolEnv("JELLYFIN_IS_ADMIN", false),
+      jellyfinAllowAutoProfiles: parseBoolEnv("JELLYFIN_ALLOW_AUTO_PROFILES", true),
+      jellyfinShowPublicUsers: parseBoolEnv("JELLYFIN_SHOW_PUBLIC_USERS", false),
+      jellyfinMaxProfiles: parseIntEnv("JELLYFIN_MAX_PROFILES", 25, 1, 100),
       jellyfinCatalogUrl: jellyfinCatalogUrls[0],
       jellyfinCatalogUrls,
       jellyfinFallbackCatalogUrl: normalizeAddonBaseUrl(

@@ -84,18 +84,99 @@ export function deriveServerId(addonId, secretToken) {
 }
 
 export function deriveUserId(username, secretToken) {
+  const canonical = normalizeUsernameKey(username) || "admin";
   return crypto
     .createHash("sha256")
-    .update(`jf-user|${String(username || "admin").toLowerCase()}|${secretToken}`)
+    .update(`jf-user|${canonical}|${secretToken}`)
     .digest("hex")
     .slice(0, 32);
 }
 
 export function deriveAccessToken(username, secretToken) {
+  const canonical = normalizeUsernameKey(username) || "admin";
   return crypto
     .createHmac("sha256", secretToken)
-    .update(`jf-token|${String(username || "admin").toLowerCase()}`)
+    .update(`jf-token|${canonical}`)
     .digest("hex");
+}
+
+/**
+ * Validates and cleans a user-supplied Jellyfin profile display name.
+ * Allows Unicode letters (e.g. Vietnamese names), digits, spaces, `-`, `_`, `.` (1..32 chars).
+ */
+export function sanitizeProfileUsername(rawName) {
+  if (typeof rawName !== "string") return "";
+  const normalized = rawName.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!normalized || normalized.length > 32) return "";
+  // Reject control chars, URL/path delimiters, quotes, or purely dot names
+  if (/[\u0000-\u001f\u007f/\\?#@%:<>"'`|]/.test(normalized)) return "";
+  if (/^\.+$/.test(normalized)) return "";
+  return normalized;
+}
+
+export function normalizeUsernameKey(rawName) {
+  return sanitizeProfileUsername(rawName).toLowerCase();
+}
+
+/**
+ * Issues a compact, URL-safe, revocable HMAC-signed per-user access token:
+ *   `cb1_<userId32>_<tokenVersion>_<hmac32>`
+ */
+export function issueProfileAccessToken(userId, tokenVersion, signingKey) {
+  const id = normalizeGuid(userId);
+  const ver = Math.max(0, Number.parseInt(tokenVersion, 10) || 0);
+  const sig = crypto
+    .createHmac("sha256", String(signingKey || ""))
+    .update(`cb1|${id}|${ver}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `cb1_${id}_${ver}_${sig}`;
+}
+
+/**
+ * Verifies a `cb1_<userId32>_<tokenVersion>_<hmac32>` token in constant time.
+ * Returns `{ userId, tokenVersion }` if valid, else `null`.
+ */
+export function verifyProfileAccessToken(providedToken, signingKey) {
+  if (typeof providedToken !== "string") return null;
+  const match = /^cb1_([0-9a-f]{32})_(\d{1,6})_([0-9a-f]{32})$/.exec(providedToken.trim());
+  if (!match) return null;
+  const userId = match[1];
+  const tokenVersion = Number.parseInt(match[2], 10);
+  const providedSig = match[3];
+  const expectedSig = crypto
+    .createHmac("sha256", String(signingKey || ""))
+    .update(`cb1|${userId}|${tokenVersion}`)
+    .digest("hex")
+    .slice(0, 32);
+  if (!verifySecretToken(providedSig, expectedSig)) return null;
+  return { userId, tokenVersion };
+}
+
+/**
+ * Hashes a user's optional personal password with Node's built-in salted scrypt.
+ */
+export function hashUserPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(password), salt, 32).toString("hex");
+  return `scrypt:${salt}:${hash}`;
+}
+
+/**
+ * Verifies a plaintext password against a stored `scrypt:<salt>:<hash>` record in constant time.
+ */
+export function verifyUserPasswordHash(password, storedHash) {
+  if (typeof password !== "string" || typeof storedHash !== "string") return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 32).toString("hex");
+    return verifySecretToken(derived, expectedHex);
+  } catch {
+    return false;
+  }
 }
 
 export function verifyAccessToken(providedToken, expectedToken) {

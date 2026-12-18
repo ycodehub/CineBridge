@@ -25,7 +25,7 @@ Running a full media stack (Jellyfin + Radarr + Sonarr + Prowlarr + Rclone) just
 
 **CineBridge** solves this in **one ~50 MB Docker container (0 npm dependencies, ~40–60 MB RAM)**:
 
-- **Built-in Jellyfin 10.10 Virtual Server (`/jf`)**: Connect official App Store clients (**Swiftfin**, **Streamyfin**, **Infuse Direct Mode**) directly — no real Jellyfin server required.
+- **Built-in Jellyfin 10.10 Virtual Server (`/jf`) with Multi-User Profiles**: Connect official App Store clients (**Swiftfin**, **Streamyfin**, **Infuse Direct Mode**) directly — no real Jellyfin server required. Supports **zero-admin multi-profile auto-creation**: any family member can type their own username + server password on first sign-in to get isolated Continue Watching, Next Up, Favorites, audio/subtitle preferences, and an optional personal password via Swiftfin's built-in *Change Password* screen.
 - **Full Stremio Addon Protocol (`/<SECRET_TOKEN>/manifest.json`)**: Works simultaneously with **Reelo**, **Vidi**, **Stremio**, **Outplayer**, and **VLC**.
 - **3 Pluggable Streaming Backends (`STREAM_BACKEND`)**:
   - `stremio` — Free P2P via self-hosted `stremio/server` (EngineFS)
@@ -86,7 +86,7 @@ iOS / tvOS / macOS / Android Clients
 - **Server / Host:** Any machine running **Docker + Docker Compose** (`linux/amd64` or `linux/arm64`) — or **Node.js ≥ 20** (22 LTS recommended, zero `npm install`) for bare-metal runs.
 - **HTTPS Domain:** Recommended/required for remote iOS/tvOS playback (Swiftfin, Streamyfin, Reelo, Vidi). Use Synology DSM Reverse Proxy, Caddy, Nginx, or Traefik.
 - **Client App:** A Direct Play app (see compatibility table below). **Not meant for web browsers** (Chrome/Safari) that rely on server-side transcoding.
-- **Account Model:** Single-user server (great for personal use or a household sharing one Continue Watching history).
+- **Account Model:** Multi-user profiles with **zero admin setup** — any user with the server password can type any profile name directly in Swiftfin to get their own isolated Continue Watching, Next Up, Favorites & preferences (and optionally set a private personal password).
 
 ### Minimum & Recommended Specs by Use Case
 
@@ -232,7 +232,7 @@ Open **`https://cinebridge.yourdomain.com/<SECRET_TOKEN>/configure`** in any bro
 1. Open **Swiftfin** (or Streamyfin / Infuse → Add Files → Jellyfin Direct Mode) → **Add Server**
 2. **Server URL:** `https://cinebridge.yourdomain.com/jf`
    *(Optional: create profile-pinned URLs like `/jf/cfg:maxGb=5;sort=size` for cellular 4G/5G!)*
-3. **Username:** `admin` *(or `JELLYFIN_USERNAME`)*
+3. **Username:** Enter **any profile name** you want (e.g. `admin`, `Alex`, `Sam`, `Kids`) — a separate profile is created automatically on first sign-in! *(Supports switching profiles & setting an optional personal password inside Swiftfin Settings → Password.)*
 4. **Password:** your `SECRET_TOKEN` *(or `JELLYFIN_PASSWORD` if set separately)*
 
 ### Reelo / Vidi / Stremio
@@ -262,6 +262,9 @@ https://cinebridge.yourdomain.com/<SECRET_TOKEN>/manifest.json
 | `BILINGUAL_AUTO` | `none` | Auto-select subtitle on Play: `none` \| `<iso3>` \| `bi-l1` \| `bi-l2` |
 | `BILINGUAL_STYLE` | `plain` | Bottom-line styling: `plain` \| `gold` \| `italic` \| `gold-italic` |
 | `ENABLE_JELLYFIN_API` | `true` | Enable built-in Jellyfin 10.10 Virtual Server at `/jf` |
+| `JELLYFIN_ALLOW_AUTO_PROFILES` | `true` | Auto-create separate user profiles on first Swiftfin sign-in (no admin needed) |
+| `JELLYFIN_SHOW_PUBLIC_USERS` | `false` | Show clickable user profile cards on Swiftfin's Sign-In screen (`/Users/Public`) |
+| `JELLYFIN_MAX_PROFILES` | `25` | Maximum number of user profiles allowed (1–100) |
 | `JELLYFIN_CATALOG_URL` | Cinemeta | Any Stremio catalog/meta manifest URL (e.g. TMDB Addon, TMDB Discover+) |
 | `ENABLE_SKIP_INTRO` | `true` | Fetch Intro/Recap/Credits segments from TheIntroDB v2 |
 | `DATA_DIR` | `/data` *(if mounted)* | Persists live-saved defaults, Continue Watching, Next Up, Favorites & Settings |

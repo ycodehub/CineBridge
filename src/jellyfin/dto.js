@@ -245,11 +245,13 @@ export function buildUserDto({
   isAdmin = false,
   userConfig = {},
   orderedViews = [LIB_MOVIES_ID, LIB_SERIES_ID],
+  lastLoginDate = null,
 }) {
   const effectiveOrderedViews =
     Array.isArray(userConfig?.OrderedViews) && userConfig.OrderedViews.length > 0
       ? userConfig.OrderedViews
       : orderedViews;
+  const activeDate = lastLoginDate || new Date().toISOString();
 
   return {
     Name: username,
@@ -259,7 +261,7 @@ export function buildUserDto({
     HasConfiguredPassword: true,
     HasConfiguredEasyPassword: false,
     EnableAutoLogin: false,
-    LastLoginDate: new Date().toISOString(),
+    LastLoginDate: activeDate,
     LastActivityDate: new Date().toISOString(),
     Configuration: {
       PlayDefaultAudioTrack: true,
@@ -415,6 +417,7 @@ export function buildMovieOrSeriesDto({
   type,
   serverId,
   metadataStore,
+  userId = null,
   mediaSources = null,
   parentId = null,
 }) {
@@ -460,9 +463,9 @@ export function buildMovieOrSeriesDto({
     imageTags.Thumb = `t-${imdbId}`;
   }
 
-  const userData = metadataStore.getUserData(id);
+  const userData = metadataStore.getUserData(id, userId);
   if (!isMovie && Array.isArray(meta?.videos) && meta.videos.length > 0) {
-    const stats = metadataStore.getCollectionWatchStats(imdbId, meta.videos);
+    const stats = metadataStore.getCollectionWatchStats(imdbId, meta.videos, { userId });
     if (stats.totalEpisodes > 0) {
       userData.UnplayedItemCount = stats.unplayedCount;
       userData.PlayedPercentage = stats.playedPercentage;
@@ -518,7 +521,14 @@ export function buildMovieOrSeriesDto({
   return dto;
 }
 
-export function buildSeasonDto({ seriesMeta, seasonNumber, episodeCount, serverId, metadataStore }) {
+export function buildSeasonDto({
+  seriesMeta,
+  seasonNumber,
+  episodeCount,
+  serverId,
+  metadataStore,
+  userId = null,
+}) {
   const imdbId = seriesMeta?.imdb_id || seriesMeta?.id || "";
   const seriesId = encodeImdbItemId("series", imdbId);
   const seasonId = encodeImdbItemId("season", imdbId, seasonNumber, 0);
@@ -530,9 +540,10 @@ export function buildSeasonDto({ seriesMeta, seasonNumber, episodeCount, serverI
     `https://images.metahub.space/poster/medium/${imdbId}/img`;
   metadataStore.rememberImage(seasonId, "primary", seasonPoster);
 
-  const seasonUserData = metadataStore.getUserData(seasonId);
+  const seasonUserData = metadataStore.getUserData(seasonId, userId);
   const seasonStats = metadataStore.getCollectionWatchStats(imdbId, seriesMeta?.videos || [], {
     seasonNumber,
+    userId,
   });
   if (seasonStats.totalEpisodes > 0) {
     seasonUserData.UnplayedItemCount = seasonStats.unplayedCount;
@@ -566,6 +577,7 @@ export function buildEpisodeDto({
   video,
   serverId,
   metadataStore,
+  userId = null,
   mediaSources = null,
 }) {
   const imdbId = seriesMeta?.imdb_id || seriesMeta?.id || "";
@@ -621,7 +633,7 @@ export function buildEpisodeDto({
     ParentBackdropItemId: seriesId,
     ParentBackdropImageTags: [`b-${imdbId}`],
     BackdropImageTags: [],
-    UserData: metadataStore.getUserData(episodeId),
+    UserData: metadataStore.getUserData(episodeId, userId),
   };
 
   if (Array.isArray(mediaSources) && mediaSources.length > 0) {

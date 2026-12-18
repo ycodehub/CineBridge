@@ -14,7 +14,7 @@
 
 ## Điểm nổi bật của CineBridge
 
-- **Tích hợp sẵn Jellyfin 10.10 Virtual Server (`/jf`):** Kết nối thẳng từ các app chính chủ App Store (**Swiftfin**, **Streamyfin**, **Infuse Direct Mode**) mà không cần cài Jellyfin server thật hay bộ `*arr`.
+- **Tích hợp sẵn Jellyfin 10.10 Virtual Server (`/jf`) hỗ trợ Nhiều Profile Người Dùng:** Kết nối thẳng từ các app chính chủ App Store (**Swiftfin**, **Streamyfin**, **Infuse Direct Mode**) mà không cần cài Jellyfin server thật hay bộ `*arr`. Hỗ trợ **tự tạo profile riêng ngay khi đăng nhập không cần admin can thiệp** — mỗi thành viên tự nhập tên bất kỳ + mật khẩu server để có riêng *Xem tiếp*, *Next Up*, *Yêu thích*, cài đặt phụ đề/âm thanh và có thể tự đặt mật khẩu riêng ngay trong Swiftfin.
 - **Hỗ trợ song song Stremio Addon Protocol (`/<SECRET_TOKEN>/manifest.json`):** Dùng mượt trên **Reelo**, **Vidi**, **Stremio**, **Outplayer**, **VLC**.
 - **3 Backend phát video tùy chọn (`STREAM_BACKEND`):**
   1. `stremio` *(Mặc định)*: P2P miễn phí 100% qua `stremio/server` tự host.
@@ -44,7 +44,7 @@
 - **Máy chủ / Thiết bị cài đặt:** Mọi thiết bị chạy được **Docker + Docker Compose** (`linux/amd64` hoặc `linux/arm64`) — hoặc **Node.js ≥ 20** (khuyên dùng 22 LTS, không cần `npm install`) nếu chạy trực tiếp không qua Docker.
 - **Tên miền HTTPS:** Khuyên dùng/bắt buộc khi xem từ xa trên iPhone/iPad/Apple TV (Swiftfin, Streamyfin, Reelo, Vidi) qua Synology DSM Reverse Proxy, Caddy, Nginx hoặc Traefik.
 - **Ứng dụng xem phim:** Cần app hỗ trợ Direct Play (xem bảng bên dưới). **Không dành cho trình duyệt Web** (Chrome/Safari) vì hệ thống không chuyển mã (transcode).
-- **Mô hình tài khoản:** Hỗ trợ 1 tài khoản (phù hợp dùng cá nhân hoặc gia đình dùng chung lịch sử *Xem tiếp*).
+- **Mô hình tài khoản:** Hỗ trợ **nhiều profile riêng biệt** không cần admin tạo trước — mỗi người chỉ cần nhập tên profile bất kỳ + mật khẩu server trên Swiftfin là có lịch sử *Xem tiếp*, *Yêu thích* và cài đặt riêng (có thể tự đặt mật khẩu cá nhân ngay trong app).
 
 ### Cấu hình tối thiểu & khuyến nghị theo từng trường hợp
 
@@ -119,9 +119,9 @@ Vào **Control Panel → Login Portal → Advanced → Reverse Proxy → Create*
 ### 1. Tinh chỉnh cấu hình trên Web
 Mở **`https://cinebridge.yourdomain.com/<SECRET_TOKEN>/configure`** trên Safari → chọn bộ lọc chất lượng, phụ đề song ngữ (khuyên thử dòng dưới màu vàng nhạt), chọn tự bật phụ đề mặc định → bấm **💾 Lưu làm mặc định**.
 
-### 2. Kết nối Swiftfin / Streamyfin / Infuse
+### 2. Kết nối Swiftfin / Streamyfin / Infuse (hỗ trợ nhiều Profile)
 - **Server URL:** `https://cinebridge.yourdomain.com/jf`
-- **Username:** `admin` *(hoặc `JELLYFIN_USERNAME`)*
+- **Username:** nhập **tên profile bất kỳ** (vd `admin`, `Minh`, `Linh`, `Bé Na`...) — lần đầu đăng nhập sẽ **tự tạo profile mới hoàn toàn độc lập**, không cần admin thao tác! *(Có thể bật hiện thẻ chọn nhanh profile cho Apple TV trong `/configure`, và từng người tự đổi sang mật khẩu cá nhân trong Cài đặt → Đổi mật khẩu của Swiftfin.)*
 - **Password:** chính là `SECRET_TOKEN` của bạn *(hoặc `JELLYFIN_PASSWORD` nếu đặt riêng)*
 
 ### 3. Kết nối Reelo / Vidi / Stremio

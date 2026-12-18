@@ -376,6 +376,57 @@ export function createBridgeServer(config, deps = {}) {
         return;
       }
 
+      // 0d. Jellyfin Multi-Profile Management API: GET|POST /:token/api/profiles
+      if (rest.length === 2 && rest[0] === "api" && rest[1] === "profiles") {
+        if (!jellyfinRouter) {
+          sendJson(req, res, 404, { ok: false, error: "Jellyfin Virtual Server is disabled" });
+          return;
+        }
+        if (req.method === "GET") {
+          sendJson(req, res, 200, {
+            ok: true,
+            allowAutoProfiles: config.jellyfinAllowAutoProfiles !== false,
+            showPublicUsers: Boolean(config.jellyfinShowPublicUsers),
+            maxProfiles: Number(config.jellyfinMaxProfiles) || 25,
+            profiles: jellyfinRouter.listProfiles(),
+          });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJsonBody(req);
+          const action = String(body?.action || "").trim().toLowerCase();
+          if (action === "create") {
+            const created = jellyfinRouter.createProfileByAdmin(body?.username);
+            if (!created.ok) {
+              sendJson(req, res, 400, created);
+              return;
+            }
+            sendJson(req, res, 200, { ok: true, profiles: jellyfinRouter.listProfiles() });
+            return;
+          }
+          if (action === "reset-password") {
+            const resReset = jellyfinRouter.resetProfilePasswordByAdmin(body?.userId);
+            if (!resReset.ok) {
+              sendJson(req, res, 400, resReset);
+              return;
+            }
+            sendJson(req, res, 200, { ok: true, profiles: jellyfinRouter.listProfiles() });
+            return;
+          }
+          if (action === "delete") {
+            const resDel = jellyfinRouter.deleteProfileByAdmin(body?.userId);
+            if (!resDel.ok) {
+              sendJson(req, res, 400, resDel);
+              return;
+            }
+            sendJson(req, res, 200, { ok: true, profiles: jellyfinRouter.listProfiles() });
+            return;
+          }
+          sendJson(req, res, 400, { ok: false, error: "Unknown profile action" });
+          return;
+        }
+      }
+
       if (req.method === "POST") {
         sendJson(req, res, 405, { error: "Method not allowed" });
         return;
@@ -399,6 +450,7 @@ export function createBridgeServer(config, deps = {}) {
           addonPublicBase,
           secretToken: config.secretToken,
           upstreamHealth: upstream.getHealthSnapshot(),
+          profiles: jellyfinRouter ? jellyfinRouter.listProfiles() : [],
         });
         sendHtml(req, res, 200, html);
         return;

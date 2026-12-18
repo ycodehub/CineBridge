@@ -25,6 +25,7 @@ export function renderConfigurePage({
   addonPublicBase,
   secretToken,
   upstreamHealth = {},
+  profiles = [],
 }) {
   const safeServerSettings = serverSettings || getServerSettings(config);
   const providers = BUILTIN_TORRENT_PROVIDERS.map((p) => {
@@ -51,6 +52,7 @@ export function renderConfigurePage({
     serverSettings: safeServerSettings,
     initialDiagnostics,
     providers,
+    profiles: Array.isArray(profiles) ? profiles : [],
   };
 
   const safeJsonState = JSON.stringify(initialState).replace(/</g, "\\u003c");
@@ -777,9 +779,20 @@ export function renderConfigurePage({
       <div class="toast" id="catalogTestToast"></div>
 
       <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="jellyfinAllowAutoProfiles" /> <span data-i18n="autoProfilesLbl"></span></label>
+        <label class="toggle"><input type="checkbox" id="jellyfinShowPublicUsers" /> <span data-i18n="publicUsersLbl"></span></label>
         <label class="toggle"><input type="checkbox" id="enableMediaProbe" /> <span data-i18n="mediaProbeLbl"></span></label>
         <label class="toggle"><input type="checkbox" id="enableSkipIntro" /> <span data-i18n="skipIntroLbl"></span></label>
         <label class="toggle"><input type="checkbox" id="enableCatalogProxy" /> <span data-i18n="catalogProxyLbl"></span></label>
+      </div>
+      <div id="profilesSection" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);">
+        <div class="field-head" style="margin-bottom: 6px;">
+          <span style="font-size: 0.85rem; font-weight: 600; color: var(--text);" data-i18n="profilesTitle"></span>
+          <span class="tag-pill tag-rec" id="profilesCountBadge"></span>
+        </div>
+        <div id="profilesList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div class="toast" id="profilesToast"></div>
+        <p class="hint" data-i18n="profilesHint"></p>
       </div>
       <p class="hint" data-i18n="catalogHint"></p>
     </div>
@@ -1054,6 +1067,14 @@ export function renderConfigurePage({
         catDirTitle: "✨ Don't have a Catalog Addon yet? Create 1 or more free in 30 seconds:",
         catDirSteps: "1. Open any builder below and choose your language / shelves  →  2. Copy its Manifest URL (right-click Install → Copy Link)  →  3. Paste 1 per line above, click Test All Catalogs, then Save!",
         jfServerNameLbl: "Jellyfin Display Name (Swiftfin / Infuse)",
+        autoProfilesLbl: "Auto-create separate Swiftfin user profiles on first login (zero admin setup — each user gets private Continue Watching & preferences)",
+        publicUsersLbl: "Show clickable profile cards on Swiftfin Sign-In screen (/Users/Public — convenient for Apple TV / home LAN)",
+        profilesTitle: "👥 Active User Profiles (Swiftfin / Streamyfin / Infuse)",
+        profilesHint: "When Auto-Create is enabled, anyone with your server password can type any name directly in Swiftfin to create their own profile (and optionally set a private password in Swiftfin Settings → Password).",
+        profilePrimary: "Primary",
+        profileCustomPw: "🔒 Personal PW",
+        profileResetPw: "Reset PW",
+        profileDelete: "Delete",
         mediaProbeLbl: "Auto-probe real multi-audio tracks inside MKV / MP4 files (Swiftfin / Streamyfin / Infuse)",
         skipIntroLbl: "Enable native Skip Intro & Credits (TheIntroDB v2)",
         catalogProxyLbl: "Also proxy this Catalog in Stremio Addon (1-URL all-in-one for Reelo/Vidi)",
@@ -1180,6 +1201,14 @@ export function renderConfigurePage({
         catDirTitle: "✨ Chưa có sẵn Addon Kho phim? Tạo miễn phí trong 30 giây tại các nguồn uy tín:",
         catDirSteps: "1. Bấm mở 1 hoặc nhiều trang dưới để chọn ngôn ngữ (vd Vietnamese) & kệ phim  →  2. Copy link Manifest (chuột phải Install → Copy Link)  →  3. Dán mỗi dòng 1 link vào ô trên, bấm Test rồi Lưu!",
         jfServerNameLbl: "Tên hiển thị máy chủ Jellyfin (trên Swiftfin / Infuse)",
+        autoProfilesLbl: "Tự tạo profile Swiftfin riêng khi đăng nhập lần đầu (không cần admin — mỗi người có Xem tiếp, Yêu thích & cài đặt riêng)",
+        publicUsersLbl: "Hiện thẻ chọn nhanh profile trên màn hình đăng nhập Swiftfin (/Users/Public — tiện cho Apple TV / mạng gia đình)",
+        profilesTitle: "👥 Danh sách Profile người dùng (Swiftfin / Streamyfin / Infuse)",
+        profilesHint: "Khi bật Tự tạo profile, bất kỳ ai có mật khẩu server chỉ cần nhập tên bất kỳ trên Swiftfin là tự có profile riêng (và có thể tự đặt mật khẩu riêng ngay trong Cài đặt → Đổi mật khẩu của Swiftfin).",
+        profilePrimary: "Mặc định",
+        profileCustomPw: "🔒 MK riêng",
+        profileResetPw: "Đặt lại MK",
+        profileDelete: "Xóa",
         mediaProbeLbl: "Tự đọc danh sách đa luồng âm thanh thật trong file MKV / MP4 (chọn tiếng trên Swiftfin / Infuse)",
         skipIntroLbl: "Bật nút Bỏ qua Intro / Credits tự động (TheIntroDB v2)",
         catalogProxyLbl: "Bật Catalog Proxy cho Stremio Addon (1 link duy nhất cho Reelo/Vidi)",
@@ -1515,6 +1544,8 @@ export function renderConfigurePage({
         enableCatalogProxy: document.getElementById("enableCatalogProxy").checked,
         enableMediaProbe: document.getElementById("enableMediaProbe").checked,
         enableSkipIntro: document.getElementById("enableSkipIntro").checked,
+        jellyfinAllowAutoProfiles: document.getElementById("jellyfinAllowAutoProfiles").checked,
+        jellyfinShowPublicUsers: document.getElementById("jellyfinShowPublicUsers").checked,
         jellyfinServerName: document.getElementById("jellyfinServerName").value.trim(),
       };
       const passVal = document.getElementById("torrserverPassword").value;
@@ -1778,8 +1809,12 @@ export function renderConfigurePage({
           : currentLang === "vi"
             ? "SECRET_TOKEN của bạn"
             : "your SECRET_TOKEN";
-        document.getElementById("jfHint").textContent =
-          currentLang === "vi"
+        const autoProf = document.getElementById("jellyfinAllowAutoProfiles").checked;
+        document.getElementById("jfHint").textContent = autoProf
+          ? currentLang === "vi"
+            ? \`Đăng nhập — Username: nhập tên bất kỳ để tự tạo profile riêng (vd: \${STATE.jellyfinUsername}, Minh, Linh...) · Password: \${passText}\`
+            : \`Login — Username: any name (auto-creates a separate profile, e.g. \${STATE.jellyfinUsername}, Alex, Sam) · Password: \${passText}\`
+          : currentLang === "vi"
             ? \`Đăng nhập — Username: \${STATE.jellyfinUsername} · Password: \${passText}\`
             : \`Login — Username: \${STATE.jellyfinUsername} · Password: \${passText}\`;
       } else {
@@ -1843,6 +1878,7 @@ export function renderConfigurePage({
       }
       renderProviders();
       renderCatalogBuilders();
+      renderProfilesList();
       rebuildAutoSubDropdown();
       renderStatusPills(lastServerDiag);
       updateUrls();
@@ -1874,6 +1910,11 @@ export function renderConfigurePage({
       const mvStr = String(serverObj.jellyfinMaxViews || 15);
       maxViewsSel.value = [...maxViewsSel.options].some((o) => o.value === mvStr) ? mvStr : "15";
       document.getElementById("jellyfinServerName").value = serverObj.jellyfinServerName || "";
+      document.getElementById("jellyfinAllowAutoProfiles").checked =
+        serverObj.jellyfinAllowAutoProfiles !== false;
+      document.getElementById("jellyfinShowPublicUsers").checked = Boolean(
+        serverObj.jellyfinShowPublicUsers
+      );
       document.getElementById("enableMediaProbe").checked = serverObj.enableMediaProbe !== false;
       document.getElementById("enableSkipIntro").checked = serverObj.enableSkipIntro !== false;
       document.getElementById("enableCatalogProxy").checked = Boolean(serverObj.enableCatalogProxy);
@@ -1925,6 +1966,84 @@ export function renderConfigurePage({
       const srcSet = new Set(prefsObj.sources || ["torrentio", "stremthru", "torrentsdb"]);
       document.querySelectorAll("#providerList input").forEach((inp) => {
         inp.checked = srcSet.has(inp.value);
+      });
+    }
+
+    let currentProfiles = Array.isArray(STATE.profiles) ? STATE.profiles : [];
+
+    function renderProfilesList() {
+      const sec = document.getElementById("profilesSection");
+      if (!STATE.jellyfinEnabled) {
+        sec.style.display = "none";
+        return;
+      }
+      sec.style.display = "block";
+      document.getElementById("profilesCountBadge").textContent = \`\${currentProfiles.length} profiles\`;
+      const wrap = document.getElementById("profilesList");
+      wrap.innerHTML = "";
+      for (const prof of currentProfiles) {
+        const row = document.createElement("div");
+        row.style.cssText =
+          "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--card-2);font-size:0.84rem;flex-wrap:wrap;";
+        const badges = [];
+        if (prof.isPrimary) {
+          badges.push(\`<span class="tag-pill tag-rec">\${escapeDom(t("profilePrimary"))}</span>\`);
+        }
+        if (prof.hasCustomPassword) {
+          badges.push(\`<span class="tag-pill tag-opt">\${escapeDom(t("profileCustomPw"))}</span>\`);
+        }
+        const stats = \`🎬 \${prof.watchedCount || 0} · ❤️ \${prof.favoriteCount || 0}\`;
+        const btns = [];
+        if (prof.hasCustomPassword) {
+          btns.push(
+            \`<button type="button" class="btn-ghost btn-sm" data-prof-reset="\${escapeDom(prof.id)}">\${escapeDom(t("profileResetPw"))}</button>\`
+          );
+        }
+        if (!prof.isPrimary) {
+          btns.push(
+            \`<button type="button" class="btn-ghost btn-sm" style="color:var(--danger)" data-prof-del="\${escapeDom(prof.id)}">\${escapeDom(t("profileDelete"))}</button>\`
+          );
+        }
+        row.innerHTML = \`
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong>\${escapeDom(prof.username)}</strong>
+            \${badges.join(" ")}
+            <span style="color:var(--muted);font-size:0.78rem;">\${stats}</span>
+          </div>
+          <div style="display:flex;gap:6px;">\${btns.join("")}</div>
+        \`;
+        wrap.appendChild(row);
+      }
+
+      const runProfileAction = async (action, userId) => {
+        const toast = document.getElementById("profilesToast");
+        toast.className = "toast";
+        try {
+          const res = await fetch(\`\${STATE.addonPublicBase}/\${STATE.tokenEncoded}/api/profiles\`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, userId }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            toast.className = "toast err";
+            toast.textContent = "❌ " + (data.error || ("HTTP " + res.status));
+            return;
+          }
+          currentProfiles = Array.isArray(data.profiles) ? data.profiles : currentProfiles;
+          renderProfilesList();
+          toast.textContent = "✅ Updated";
+        } catch (err) {
+          toast.className = "toast err";
+          toast.textContent = "❌ " + err.message;
+        }
+      };
+
+      wrap.querySelectorAll("[data-prof-reset]").forEach((btn) => {
+        btn.addEventListener("click", () => runProfileAction("reset-password", btn.dataset.profReset));
+      });
+      wrap.querySelectorAll("[data-prof-del]").forEach((btn) => {
+        btn.addEventListener("click", () => runProfileAction("delete", btn.dataset.profDel));
       });
     }
 
