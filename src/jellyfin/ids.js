@@ -109,7 +109,7 @@ export function sanitizeProfileUsername(rawName) {
   const normalized = rawName.normalize("NFC").replace(/\s+/g, " ").trim();
   if (!normalized || normalized.length > 32) return "";
   // Reject control chars, URL/path delimiters, quotes, or purely dot names
-  if (/[\u0000-\u001f\u007f/\\?#@%:<>"'`|]/.test(normalized)) return "";
+  if (/[\u0000-\u001f\u007f/\\?#%:<>"'`|]/.test(normalized)) return "";
   if (/^\.+$/.test(normalized)) return "";
   return normalized;
 }

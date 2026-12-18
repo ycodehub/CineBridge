@@ -1337,6 +1337,11 @@ export class JellyfinRouter {
 
       if (!cleanUser || !inputPw) {
         this._recordAuthFailure(clientIp);
+        if (this.config.logLevel !== "silent") {
+          this.logger.warn?.(
+            `[jellyfin-auth] 401 rejected login (reason=${!cleanUser ? "invalid_username" : "empty_password"})`
+          );
+        }
         this._sendJson(req, res, 401, { error: "Invalid username or password" });
         return;
       }
@@ -1345,6 +1350,11 @@ export class JellyfinRouter {
       if (profile) {
         if (!this._verifyPasswordForProfile(profile, inputPw)) {
           this._recordAuthFailure(clientIp);
+          if (this.config.logLevel !== "silent") {
+            this.logger.warn?.(
+              `[jellyfin-auth] 401 for "${profile.username}" (reason=wrong_password, customPw=${Boolean(profile.passwordHash)})`
+            );
+          }
           this._sendJson(req, res, 401, { error: "Invalid username or password" });
           return;
         }
@@ -1354,6 +1364,11 @@ export class JellyfinRouter {
         const masterMatches = verifySecretToken(inputPw, this.password);
         if (!masterMatches || this.config.jellyfinAllowAutoProfiles === false) {
           this._recordAuthFailure(clientIp);
+          if (this.config.logLevel !== "silent") {
+            this.logger.warn?.(
+              `[jellyfin-auth] 401 for new profile "${cleanUser}" (reason=${!masterMatches ? "wrong_server_password" : "auto_profiles_disabled"})`
+            );
+          }
           this._sendJson(req, res, 401, { error: "Invalid username or password" });
           return;
         }

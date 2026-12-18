@@ -937,35 +937,53 @@ describe("Multi-Audio Container Prober (MKV/EBML & MP4/ISOBMFF) & Jellyfin Multi
     const animeSrv = serveBufferWithRange(animeMkv, "video/x-matroska");
     const animeUrl = await listenOnEphemeralPort(animeSrv);
 
-    // 2. Server that IGNORES Range header and tries to blast 2 MB via 200 OK
-    const bigFastMkv = Buffer.concat([
-      buildSyntheticMkv({
-        tracks: [
-          { type: 1, codecId: "V_MPEG4/ISO/AVC", width: 1920, height: 1080 },
-          { type: 2, codecId: "A_EAC3", language: "eng", channels: 6, flagDefault: true },
-          { type: 2, codecId: "A_AAC", language: "vie", channels: 2, flagDefault: false },
-        ],
-      }),
-      Buffer.alloc(2 * 1024 * 1024, 0x00),
-    ]);
+    // 2. Server that IGNORES Range header and tries to stream 50 MB via 200 OK
+    const mkvHeaderPrefix = buildSyntheticMkv({
+      tracks: [
+        { type: 1, codecId: "V_MPEG4/ISO/AVC", width: 1920, height: 1080 },
+        { type: 2, codecId: "A_EAC3", language: "eng", channels: 6, flagDefault: true },
+        { type: 2, codecId: "A_AAC", language: "vie", channels: 2, flagDefault: false },
+      ],
+    });
+    const declaredHugeLen = 50 * 1024 * 1024;
+    const fillerChunk = Buffer.alloc(65_536, 0x00);
     let bytesWrittenOn200 = 0;
+    let sawServerCloseOn200 = false;
     const noRangeSrv = http.createServer((req, res) => {
       res.writeHead(200, {
         "Content-Type": "video/x-matroska",
-        "Content-Length": bigFastMkv.length,
+        "Content-Length": declaredHugeLen,
       });
-      // Stream in 64 KB chunks so we can verify client aborts promptly after 256 KB
+      let closed = false;
+      let timer = null;
+      const stop = () => {
+        closed = true;
+        sawServerCloseOn200 = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      req.once("close", stop);
+      res.once("close", stop);
+
+      // Write MKV header first, then pace 64 KB chunks so Linux/macOS loopback TCP buffers
+      // cannot swallow the entire 50 MB payload before the client aborts at 256 KB.
       let offset = 0;
       const push = () => {
-        if (res.destroyed || offset >= bigFastMkv.length) {
-          if (!res.writableEnded) res.end();
+        if (closed || res.destroyed || offset >= declaredHugeLen) {
+          if (!closed && !res.writableEnded) res.end();
           return;
         }
-        const chunk = bigFastMkv.subarray(offset, Math.min(offset + 65_536, bigFastMkv.length));
+        const chunk =
+          offset === 0
+            ? mkvHeaderPrefix
+            : fillerChunk.subarray(0, Math.min(fillerChunk.length, declaredHugeLen - offset));
         offset += chunk.length;
         bytesWrittenOn200 += chunk.length;
-        if (res.write(chunk)) setImmediate(push);
-        else res.once("drain", push);
+        res.write(chunk);
+        timer = setTimeout(push, 2);
+        timer.unref?.();
       };
       push();
     });
@@ -1053,7 +1071,7 @@ describe("Multi-Audio Container Prober (MKV/EBML & MP4/ISOBMFF) & Jellyfin Multi
         ["jpn:flac", "eng:aac"]
       );
 
-      // Verify 200 OK Range-ignoring server aborts cleanly without downloading full 2 MB
+      // Verify 200 OK Range-ignoring server aborts cleanly without downloading full 50 MB
       const noRangeProbed = await probeMediaUrl(`${noRangeUrl}/norangemkv.mkv`, {
         timeoutMs: 2500,
         initialBytes: 262_144,
@@ -1061,8 +1079,8 @@ describe("Multi-Audio Container Prober (MKV/EBML & MP4/ISOBMFF) & Jellyfin Multi
       assert.ok(noRangeProbed);
       assert.equal(noRangeProbed.audioTracks.length, 2);
       assert.ok(
-        bytesWrittenOn200 < bigFastMkv.length,
-        `Expected early abort well below 2 MB, wrote ${bytesWrittenOn200} bytes`
+        bytesWrittenOn200 < 5 * 1024 * 1024,
+        `Expected early abort well below 50 MB, wrote ${bytesWrittenOn200} bytes (closed=${sawServerCloseOn200})`
       );
 
       // Verify Debrid Detail page immediately returns real multi-audio tracks AND selects PREFERRED_AUDIO_LANG=vie!

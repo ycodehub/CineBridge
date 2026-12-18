@@ -32,7 +32,10 @@ describe("Security & Stability Hardening (Subtitle Size/Gzip Cap & Jellyfin Auth
           "Content-Type": "text/plain",
           "Content-Length": String(MAX_SUBTITLE_BYTES + 500_000),
         });
-        res.end("x");
+        res.flushHeaders();
+        res.once("close", () => {
+          if (!res.destroyed) res.destroy();
+        });
         return;
       }
       if (req.url === "/huge-chunked.srt") {
